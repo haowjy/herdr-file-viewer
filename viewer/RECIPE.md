@@ -28,22 +28,21 @@ Read files inside Herdr: Markdown rendered as text, Mermaid fences drawn as diag
 - Entry points: `tab.new {mod:"viewer", props:{file|dir|empty, on}}`, `pane.split {mod:"viewer", props}`, `mod.open:viewer` (the picker), and `openOverlay` with `mod:"viewer"` for the menu, diagram and popup modes.
 - herdr APIs used: `exec`, `hc`, `readTextFile` / `writeTextFile`, `watchFolder`, `home`, `appHome`, `openOverlay`, `closeOverlay`, `run`, `notify`, `shared`, `setShared`, `terminals`, `panes`, `spaces`, `focused`, `theme`, `settings`, `checking`, `cx.spawn`, `cx.timer`. UI is gpui-kit (`div`, `svg`, `image`) and gpui-base (`Editor`, `EditorState`, `Input`, `InputState`, `TextView`).
 - Icons: 15 SVGs under `mods/viewer/icons/`.
-- Optional companions in this repo, all cloned from Herdr 0.1.16's shipped mods: `viewer-files` (Files panel: a click opens Markdown with viewer, HTML in the browser, right-click shows viewer's menu), `viewer-tabs` (tab bar whose + opens `viewer-new-menu`), and `viewer-new-menu` (adds a Doc… row that opens a blank viewer in the folder Files is looking at). They need a cloned layout whose `tabs` and `files` blocks point at `viewer-tabs` and `viewer-files`; see `examples/dock-main.json`.
+- This piece is self-contained. The sibling `viewer-addons/` piece in this repo is optional: clones of Herdr's Files panel, tab bar and `+` menu that add UI entry points and a cloned layout. Nothing here needs them.
 
 ## Watch out
 
-- Overlays need their height up front: `viewer-menu` always draws three rows and `viewer-files` sizes its popup to `rows * 30 + 8`.
+- Overlays need their height up front: `viewer-menu` always draws three rows, because a popup's height is fixed when it opens.
 - mermaid.ink receives the diagram's source. The first use asks; "Always" is stored as `viewer.mermaid-ink`.
 - `mmdc` needs headless Chrome. On macOS the mod supplies a puppeteer config pointing at `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` when that exists; an nvm install is found through the login shell.
 - The page server binds only to 127.0.0.1, rejects non-localhost Host headers, serves only web file extensions, never lists folders, hides dotfiles except `.context`, re-reads its allowed-roots file on each request, and refuses a whole home folder or `/` as a root. It is started only when asked and stopped by the person. Remote pages reach this Mac through an ssh tunnel.
 - Remote folders cannot be watched, so they are polled every 4 seconds. A folder's list caps at 500 rows.
 - A file containing a NUL byte shows "Not a text file".
-- Renaming the mod means updating `keys.json`, the companion mods and any panes already open.
-- Keep the Doc… row's props in step with `Viewer.toTab()` in `viewer.js`.
+- Renaming the mod means updating `keys.json`, the addon mods in the sibling piece and any panes already open.
 
 ## Done when
 
-- `herdr-app check mods/viewer` passes, as does the check for each companion you install.
+- `herdr-app check mods/viewer` passes.
 - Cmd-O lists docs from the focused terminal and opens one beside the pane; Cmd/Ctrl+Enter opens it in a new tab.
 - A Markdown file with a fenced Mermaid diagram draws the diagram, and clicking it opens the zoom window.
 - A non-Markdown text file shows highlighted, read-only code.

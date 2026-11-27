@@ -1,62 +1,53 @@
 # Herdr file viewer
 
-A [Herdr](https://herdr.dev) mod that reads files in the window: rendered Markdown, Mermaid diagrams, HTML pages in your browser, and other text as read-only highlighted code. Cmd-O opens a picker for docs and localhost URLs the focused terminal printed. Long Markdown is split at headings, and returning to a file brings you back to the section you were reading.
+Two Herdr pieces in one repo: a file viewer, and optional addons that wire it into the Files panel and tab bar. The viewer reads Markdown, draws Mermaid diagrams, opens HTML pages in your browser, and shows other text as read-only highlighted code. Press Cmd-O to pick from docs and localhost URLs your agent printed.
 
-![Viewer](preview.png)
+![Viewer](viewer/preview.png)
 
-See [RECIPE.md](RECIPE.md) for the full build description and behaviour.
+This repo follows Herdr's gallery format: each top-level folder with a `RECIPE.md` is one piece. Add the topic `herdr-mod` to have pieces listed at herdr.dev/mods.
 
-## Install (core + addons)
+| Piece | What it is |
+| --- | --- |
+| [`viewer/`](viewer/RECIPE.md) | The core mod. Works on its own. Long Markdown is split at headings and returning to a file brings you back to the section you were reading. |
+| [`viewer-addons/`](viewer-addons/RECIPE.md) | Three clones of Herdr's Files panel, tab bar and `+` menu, plus a cloned layout that uses them. Install if you want a right-click menu, a Doc… row, and card-style panes. |
 
-One command installs both packages — the core `viewer` mod and the three addon mods:
+## Install both by default
+
+One command installs the core mod, the addon mods and the example layout:
 
 ```sh
-tmp=$(mktemp -d) && git clone -q https://github.com/haowjy/herdr-file-viewer.git "$tmp/repo" && cp -R "$tmp/repo/mods/." ~/.config/herdr-app/mods/ && rm -rf "$tmp"
+tmp=$(mktemp -d) && git clone -q https://github.com/haowjy/herdr-file-viewer.git "$tmp/repo" && cp -R -n "$tmp/repo/viewer/mods/." ~/.config/herdr-app/mods/ && cp -R -n "$tmp/repo/viewer-addons/mods/." ~/.config/herdr-app/mods/ && cp -R -n "$tmp/repo/viewer-addons/layouts/." ~/.config/herdr-app/layouts/ && rm -rf "$tmp"
 ```
 
-Then merge this key into your `keys.json` (keep your other bindings):
+Then merge the key below into your `keys.json` (keep your other bindings). On Linux or Windows use `ctrl-o`.
 
 ```json
 { "global": { "cmd-o": "mod.open:viewer" } }
 ```
 
-On Linux or Windows use `ctrl-o` instead. Check what you installed:
+Check what you installed:
 
 ```sh
 for m in viewer viewer-files viewer-tabs viewer-new-menu; do herdr-app check "mods/$m"; done
 ```
 
-Then press Cmd-O, or open a file explicitly:
+Press Cmd-O to open the picker, or open a file directly:
 
 ```sh
 herdr-app do tab.new --name "README" --mod viewer --props '{"file":"/abs/path/README.md"}'
 ```
 
-`props` can be `{"file": "…"}`, `{"dir": "…"}` (shows the folder's README if it has one), or `{"dir": "…", "empty": true}` (blank). Add `"on": "machine"` from `hc machine ls` to read a file on another machine.
+`props` can be `{"file": "…"}`, `{"dir": "…"}` (shows that folder's README if it has one), or `{"dir": "…", "empty": true}` (blank). Add `"on": "machine"` from `hc machine ls` to read a file on another machine.
 
-## What's in the two packages
+The layout is only installed, not switched to. Cycle with `cmd-shift-l` and pick `dock-main` if you want the addons' tab bar and Files panel; your current layout is untouched. `ctrl-alt-shift-escape` always restores Herdr's default.
 
-**Core — `mods/viewer/`** is the file viewer. It works entirely on its own; nothing else here is required.
-
-**Addons — `mods/viewer-files/`, `mods/viewer-tabs/`, `mods/viewer-new-menu/`** make the viewer reachable from the Files panel and the tab bar's `+` menu:
-
-- `viewer-files` — clicking a Markdown file opens it with the viewer; HTML opens in the browser; right-click offers the viewer's menu.
-- `viewer-tabs` — the tab bar whose `+` opens `viewer-new-menu`.
-- `viewer-new-menu` — adds a **Doc…** row that opens a blank viewer in the folder Files is looking at.
-
-To activate the addons, clone your layout and point its `tabs` and `files` blocks at `viewer-tabs` and `viewer-files`:
-
-```sh
-herdr-app do layout.clone '{"name":"main","as":"my-layout"}'
-```
-
-The two edits are shown in [`examples/dock-main.json`](examples/dock-main.json). Herdr replaces shipped mods and layouts at startup; clones are yours to keep. The addons are clones of Herdr 0.1.16's `files`, `tabs` and `new-menu` mods with the viewer wiring added — delete them if you only want the core mod.
+To install only the core mod, copy `viewer/mods/viewer/` into `mods/` and skip the rest.
 
 ## Privacy notes
 
 - Mermaid diagrams use a local `mmdc` when available. Otherwise the mod asks before sending a diagram's source to mermaid.ink; "Show source" keeps it local.
-- HTML pages on another machine are served by a tiny localhost-only Python server (`mods/viewer/server.py`) and reached over an ssh tunnel. It serves only web file types under folders you opened a page from.
+- HTML pages on another machine are served by a tiny localhost-only Python server and reached over an ssh tunnel. It serves only web file types under folders you opened a page from.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). The companion mods contain code cloned from Herdr 0.1.16; their provenance is noted in [RECIPE.md](RECIPE.md).
+Apache-2.0 — see [LICENSE](LICENSE). The addon mods and example layout are clones of Herdr's shipped `files`, `tabs`, `new-menu` and `main` (v0.1.16), also Apache-2.0; their provenance is recorded in each `mod.json` / layout and in [the addons recipe](viewer-addons/RECIPE.md).
