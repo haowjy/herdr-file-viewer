@@ -3,8 +3,8 @@
 // props: { file: absolute path, on: machine or null }, or { dir, on }: a folder, its README
 // shown if it has one.
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, Editor } from "gpui-base";
-import { readTextFile, theme, run, panes, spaces } from "herdr";
+import { v_flex, h_flex, Editor, ScrollHandle } from "gpui-base";
+import { readTextFile, theme, run, panes, spaces, shared, setShared } from "herdr";
 import { DOC, PAGE, basename, dirname, normalize, homeOf, watchChildren, join } from "./paths.js";
 import { openDoc, openPage, openUrl, serverOn } from "./pages.js";
 import { button, copyPath, crumbs } from "./ui.js";
@@ -15,6 +15,7 @@ import { serveRow, pageBanner } from "./serving.js";
 // The folder list: its starting width, how narrow a drag can make it, and the share of the
 // pane above which it starts closed (the toggle overrides).
 const SIDE = { width: 240, min: 160, share: 0.3 };
+const SECTIONS = "viewer.sections"; // shared: file → the section last read, so a return finds the place
 
 export default class Viewer extends View {
   init(p = {}, cx) {
@@ -23,6 +24,11 @@ export default class Viewer extends View {
     this.sidebar = null; // null: shown when the pane is wide enough; the toggle makes it the person's choice
     this.sideWidth = SIDE.width; // dragged by the list's right edge
     this.online = null; // may mermaid.ink draw this doc's diagrams: null until asked (see draw)
+    this.scroll = ScrollHandle.new(); // the body's scroll area: GPUI can scroll to a part, not a pixel
+    this.sizes = []; // each part's last height, to work out which section is on screen
+    this.sections = shared(SECTIONS) ?? {}; // kept for other views and restarts
+    this.section = 0; this.restoring = false;
+    cx.timer.every(300, cx => this.remember(cx));
     this.folder = new Folder(this.on, {
       open: (path, cx) => this.open(path, cx),
       // A folder tab shows its README once there is one; an empty doc stays empty.
@@ -49,8 +55,13 @@ export default class Viewer extends View {
 
   show(file, cx, remember = true) {
     this.empty = false; // a file was chosen: this is a normal doc tab now
+    if (this.file && this.parts) this.remember(cx); // save the place in the file we're leaving
     if (remember && this.file) this.back.push(this.file);
     this.file = file;
+    this.section = this.sections[file] ?? 0;
+    this.restoring = this.section > 0; // don't let the poll overwrite it before the scroll lands
+    if (this.restoring) cx.timer.after(500, () => { this.restoring = false; });
+    this.sizes = [];
     this.seen = undefined; // what the last read showed (text, or an error); undefined: unread
     this.parts = null; this.code?.release(); this.code = null; this.error = null;
     if (this.folder.dir !== dirname(file)) this.folder.browse(dirname(file), cx); // keep the list as it is
@@ -59,6 +70,23 @@ export default class Viewer extends View {
     this.watch = this.on ? null
       : watchChildren(dirname(file), () => this.file === file, (changed, cx) => { if (changed.some(c => c === file || c === dirname(file))) this.reload(cx); }, cx);
     if (remember) this.retitle();
+  }
+
+  // Which section is at the top of the body. Parts are Markdown sections and diagrams;
+  // the scroll handle gives a pixel offset and the size handlers give each part's height.
+  // Written to shared state only when it changes, so other views and restarts find it.
+  remember(cx) {
+    if (this.restoring || !this.file || !this.parts?.length || !this.sizes.length) return;
+    const y = this.scroll.offset().y;
+    let acc = 0, idx = 0;
+    for (let i = 0; i < this.parts.length; i++) {
+      const h = this.sizes[i] ?? 0;
+      if (acc + h <= y + 8) { idx = i; acc += h; } else break;
+    }
+    if (idx === this.section) return;
+    this.section = idx;
+    this.sections = { ...this.sections, [this.file]: idx };
+    setShared(SECTIONS, this.sections);
   }
 
   reload(cx) {
@@ -178,11 +206,12 @@ export default class Viewer extends View {
     }
     if (!this.parts) return note("Loading…");
     return renderParts(this.parts, { link: (url, cx) => this.link(url, cx), title: `Diagram in ${basename(this.file)}`,
-      choose: (yes, always, cx) => { if (always) rememberOnline(); this.online = yes; cx.spawn(cx => this.draw(this.parts, cx)); } }, t);
+      choose: (yes, always, cx) => { if (always) rememberOnline(); this.online = yes; cx.spawn(cx => this.draw(this.parts, cx)); } }, t, this.scroll, this.sizes);
   }
 
   render() {
     const t = theme();
+    if (this.parts && this.section > 0) this.scroll.scroll_to_item(this.section); // keep the saved section in view
     if (!this.file && !this.folder.dir) return div().id("viewer").size_full().p(24).bg(t.background).text_color(t.dim)
       .child(this.folder.error ?? (this.empty ? "Empty file" : "No file given to this doc tab"));
     return v_flex().id("viewer").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)

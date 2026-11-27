@@ -18,12 +18,13 @@ Read files inside Herdr: Markdown rendered as text, Mermaid fences drawn as diag
 - Mermaid: a local `mmdc` is used when installed (PATH, then the login shell; Google Chrome on macOS when present). Otherwise the person is asked before the diagram's source is sent to mermaid.ink; "Show source" keeps it local and "Always" is remembered in shared state.
 - Click a diagram for a zoom window: +/−, Cmd/Ctrl+scroll, pinch, drag to pan, Fit, Expand.
 - Files on another machine are polled every 4 seconds. A Serve row in the folder list starts that machine's page server; servers and tunnels are labelled terminals (`viewer.kind`, `viewer.machine`, `viewer.port`, `viewer.local`) and can be stopped from the picker or the row.
+- Long Markdown is split at top-level headings into sections. The section at the top of the body is kept per file in shared state, so leaving a file and coming back — or restarting — returns to that section rather than the top. Docs with no headings stay one section.
 - The mod does not display agent status; it is a file view.
 
 ## Built from
 
 - `mods/viewer/main.js` dispatches on props: `file`, `dir`, `empty`, `menu`, `diagram`, `open`, or no props (the picker).
-- `viewer.js` owns the header, folder/body split, back history, watches and tab naming. `folder.js` lists, filters and browses folders. `document.js` splits Markdown into text and diagram parts and draws other files as code. `mermaid.js` renders SVG through mmdc or mermaid.ink. `diagram.js` is the zoom window. `pages.js` opens docs and pages and runs the servers/tunnels. `serving.js` draws the Serve/Stop rows. `picker.js` is the Cmd-O popup. `menu.js` is the right-click menu. `paths.js` and `ui.js` are helpers. `server.py` is the localhost-only page server.
+- `viewer.js` owns the header, folder/body split, back history, watches, tab naming and section memory (a `ScrollHandle` on the body, part heights from size handlers, and a `viewer.sections` shared map). `folder.js` lists, filters and browses folders. `document.js` splits Markdown into heading sections and diagram parts and draws other files as code. `mermaid.js` renders SVG through mmdc or mermaid.ink. `diagram.js` is the zoom window. `pages.js` opens docs and pages and runs the servers/tunnels. `serving.js` draws the Serve/Stop rows. `picker.js` is the Cmd-O popup. `menu.js` is the right-click menu. `paths.js` and `ui.js` are helpers. `server.py` is the localhost-only page server.
 - Entry points: `tab.new {mod:"viewer", props:{file|dir|empty, on}}`, `pane.split {mod:"viewer", props}`, `mod.open:viewer` (the picker), and `openOverlay` with `mod:"viewer"` for the menu, diagram and popup modes.
 - herdr APIs used: `exec`, `hc`, `readTextFile` / `writeTextFile`, `watchFolder`, `home`, `appHome`, `openOverlay`, `closeOverlay`, `run`, `notify`, `shared`, `setShared`, `terminals`, `panes`, `spaces`, `focused`, `theme`, `settings`, `checking`, `cx.spawn`, `cx.timer`. UI is gpui-kit (`div`, `svg`, `image`) and gpui-base (`Editor`, `EditorState`, `Input`, `InputState`, `TextView`).
 - Icons: 15 SVGs under `mods/viewer/icons/`.
@@ -47,4 +48,5 @@ Read files inside Herdr: Markdown rendered as text, Mermaid fences drawn as diag
 - A Markdown file with a fenced Mermaid diagram draws the diagram, and clicking it opens the zoom window.
 - A non-Markdown text file shows highlighted, read-only code.
 - An HTML file opens in the browser locally; on another machine, the Serve row starts a server and the page opens through a tunnel.
+- Scrolling a long Markdown file, leaving it and returning opens at the section you were reading.
 - Text in the rendered Markdown can be selected and copied.
