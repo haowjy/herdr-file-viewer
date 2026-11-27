@@ -1,0 +1,34 @@
+# The page server pages.js starts on another machine: python3 -u server.py <allowed-folders file>.
+# Read pages.js for what it serves and why.
+import http.server, os, sys
+ROOTS = os.path.expanduser(sys.argv[1])
+os.makedirs(os.path.dirname(ROOTS), exist_ok=True)
+open(ROOTS, "w").close()  # a new server starts with no folders allowed
+WEB = {".html",".htm",".css",".js",".mjs",".map",".json",".svg",".png",".jpg",".jpeg",".gif",".webp",".avif",".ico",
+       ".woff",".woff2",".ttf",".otf",".mp4",".webm",".mp3",".wav",".wasm",".txt",".csv"}
+NEVER = {"/", os.path.realpath(os.path.expanduser("~"))}  # a whole home or disk: never a root
+def allowed(path):
+    real = os.path.realpath(path)
+    with open(ROOTS) as f: roots = [r for r in (os.path.realpath(r) for r in f.read().split("\n") if r) if r not in NEVER]
+    for root in roots:
+        if real == root or real.startswith(root.rstrip("/") + "/"):
+            rel = os.path.relpath(real, root).split("/")
+            return not any(s.startswith(".") and s not in (".", ".context") for s in rel)
+    return False
+class Pages(http.server.SimpleHTTPRequestHandler):
+    def send_head(self):
+        if (self.headers.get("Host") or "").split(":")[0] not in ("localhost", "127.0.0.1"):
+            self.send_error(403, "Only localhost"); return None
+        path = self.translate_path(self.path)
+        if not allowed(path):
+            self.send_error(403, "Not under a folder you opened a page from"); return None
+        if os.path.isdir(path):
+            if not os.path.isfile(os.path.join(path, "index.html")):
+                self.send_error(403, "No folder listings"); return None
+        elif os.path.splitext(path)[1].lower() not in WEB:
+            self.send_error(403, "Only web files are served"); return None
+        return super().send_head()
+    def log_message(self, *args): pass
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *a, **k: Pages(*a, directory="/", **k))
+print("port", server.server_address[1], flush=True)
+server.serve_forever()

@@ -1,0 +1,125 @@
+// Opening things: docs as Herdr tabs, pages and URLs in the browser.
+//
+// Remote pages: one page server per machine, started when the person asks and stopped by
+// them. Every page it serves shares one origin, so any page can fetch whatever the server
+// hands out; it hands out only what's under the folders the person opened a page from (the
+// page's git repo, else its folder), as VS Code limits webviews to their localResourceRoots.
+// The allowed folders are a file on that machine (ROOTS) the server (server.py) re-reads per
+// request and empties when it starts. Below an allowed folder: web files only, no hidden paths
+// (.env, .git) except .context, symlinks judged by where they lead, no folder listings, and
+// only requests addressed to localhost (no CORS headers either, so other sites can't read
+// it). It reaches this Mac through an ssh tunnel. Servers and tunnels are core terminals
+// labelled viewer.kind (server | tunnel), viewer.machine, viewer.port (the port on that machine) and,
+// on tunnels, viewer.local (the port on this Mac), so `terminals()` is the one record of what
+// runs. A localhost link an agent printed gets a tunnel only. Nothing listens beyond 127.0.0.1.
+import { exec, hc, run, notify, spaces, terminals, readTextFile, appHome } from "herdr";
+import { PAGE, basename } from "./paths.js";
+
+const ROOTS = ".cache/herdr-viewer/roots"; // under that machine's home: the folders the server may hand out
+
+// Allow a page's git repo (else its folder): the person is opening it. Never a whole home
+// folder or `/`: that would hand out every web-typed file there (a ~/Documents/tax.csv).
+const ALLOW = String.raw`d=$(dirname "$1"); r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || (cd "$d" && pwd -P)) || exit 1
+case "$r" in "$HOME"|"$(cd "$HOME" && pwd -P)"|/) echo "Pages directly in $r aren't served: move it into a folder" >&2; exit 1;; esac
+f="$HOME/$2"; mkdir -p "$(dirname "$f")"; grep -qxF "$r" "$f" 2>/dev/null || printf '%s\n' "$r" >> "$f"`;
+
+/** A doc, or a folder (`dir`: its list, and its README if any). place: split (beside the
+ *  focused pane, in this tab; the default) or tab (a tab of its own). */
+export function openDoc(path, on, place = "split", dir = false) {
+  const props = { [dir ? "dir" : "file"]: path, on: on ?? null };
+  if (place === "tab") run("tab.new", { name: basename(path), space: spaces().find(s => s.active)?.id, mod: "viewer", props });
+  else run("pane.split", { direction: "right", mod: "viewer", props });
+}
+
+/** What this mod runs, live: { kind, address, on, port (on that machine), local (a tunnel's port here) }.
+ *  Call it in render: `terminals()` re-renders the view when terminals change. */
+export function served() {
+  return terminals().filter(t => t.state === "live" && t.labels?.["viewer.kind"]).map(t => ({
+    kind: t.labels["viewer.kind"], address: t.address, on: t.labels["viewer.machine"],
+    port: Number(t.labels["viewer.port"]) || null, local: Number(t.labels["viewer.local"]) || null }));
+}
+/** That machine's page server; its `port` is null while it starts. */
+export const serverOn = on => served().find(s => s.kind === "server" && s.on === on) ?? null;
+
+/** Stop a machine's page server (and its tunnel), or a link's tunnel. */
+export async function stop(item) {
+  const tunnels = item.kind === "server" ? served().filter(t => t.kind === "tunnel" && t.on === item.on && t.port === item.port) : [];
+  for (const t of [item, ...tunnels]) {
+    const r = await hc(["kill", t.address]);
+    if (r.code !== 0) notify({ title: "Could not stop", body: (r.stdout + r.stderr).trim(), level: "error" });
+  }
+}
+
+async function start(args) {
+  const r = await hc(["run", "--json", "--bg", "--no-parent", "--rm", ...args]);
+  if (r.code !== 0) throw new Error((r.stdout + r.stderr).trim() || "hc run failed");
+  return JSON.parse(r.stdout).address;
+}
+const free = async port => (await exec("nc", ["-z", "127.0.0.1", String(port)])).code !== 0;
+const slug = s => String(s).toLowerCase().replace(/[^a-z0-9-]/g, "-");
+
+/** A tunnel to `port` on that machine, reused when one is up. Returns the port to open here. */
+async function tunnel(on, port) {
+  const up = served().find(t => t.kind === "tunnel" && t.on === on && t.port === port);
+  if (up) return up.local;
+  const m = JSON.parse((await hc(["machine", "ls", "--json"])).stdout).machines.find(x => x.name === on);
+  if (!m) throw new Error(`No machine ${on}`);
+  const local = await free(port) ? port
+    : Number((await exec("python3", ["-c", "import socket;s=socket.socket();s.bind(('127.0.0.1',0));print(s.getsockname()[1])"])).stdout);
+  await start(["--name", `viewer-tun-${slug(on)}-${port}`.slice(0, 32), "--label", "viewer.kind=tunnel", "--label", `viewer.machine=${on}`,
+    "--label", `viewer.port=${port}`, "--label", `viewer.local=${local}`,
+    "--", "ssh", "-N", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `${local}:127.0.0.1:${port}`, m.target]);
+  const ok = await exec("sh", ["-c", 'for i in $(seq 50); do nc -z 127.0.0.1 "$1" && exit 0; sleep 0.1; done; exit 1', "doc", String(local)]);
+  if (ok.code !== 0) throw new Error(`The tunnel to ${on} didn't open`);
+  return local;
+}
+
+// The port a server printed when it started, labelled so `terminals()` carries it.
+async function portOf(address) {
+  for (let i = 0; i < 30; i++) {
+    const port = Number(/port (\d+)/.exec((await hc(["read", address])).stdout)?.[1]);
+    if (port) { await hc(["label", address, `viewer.port=${port}`]); return port; }
+    await exec("sleep", ["0.1"]);
+  }
+  await hc(["kill", address]);
+  throw new Error("The page server didn't start (python3 3.7+ needed)");
+}
+
+/** Start a machine's page server (the person asked), or join the one starting, and its tunnel. */
+export async function serve(on) {
+  const s = serverOn(on);
+  const script = await readTextFile(`${appHome()}/mods/viewer/server.py`);
+  const port = s?.port ?? await portOf(s?.address ?? await start(["--on", on, "--name", "viewer-pages", "--label", "viewer.kind=server",
+    "--label", `viewer.machine=${on}`, "--", "python3", "-u", "-c", script, `~/${ROOTS}`]));
+  return tunnel(on, port);
+}
+
+export async function openUrl(url, on) {
+  try {
+    const m = on && /^(https?:\/\/)(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::(\d+))?/i.exec(url);
+    if (m) url = url.replace(m[0], `${m[1]}localhost:${await tunnel(on, Number(m[2] || 80))}`);
+    await exec("open", [url]);
+  } catch (e) { notify({ title: "Could not open", body: `${url}: ${e.message ?? e}`, level: "error" }); }
+}
+
+/** A page in the browser: from disk on this Mac; through the machine's page server elsewhere.
+ *  False when that machine isn't serving pages: the caller asks the person. */
+export async function openPage(file, on) {
+  if (!on) { exec("open", [file]); return true; }
+  const server = serverOn(on);
+  if (!server?.port) return false;
+  try {
+    const allow = await exec("sh", ["-c", ALLOW, "doc", file, ROOTS], { on });
+    if (allow.code !== 0) throw new Error(allow.stderr.trim() || "couldn't allow its folder");
+    await exec("open", [`http://localhost:${await tunnel(on, server.port)}${file.split("/").map(encodeURIComponent).join("/")}`]);
+  }
+  catch (e) { notify({ title: "Could not open page", body: `${file}: ${e.message ?? e}`, level: "error" }); }
+  return true;
+}
+
+/** Open whatever a path or URL is: a doc in Herdr, a page or URL in the browser. A remote page
+ *  on a machine that isn't serving pages opens as a doc tab, which offers to start it. */
+export async function openAny(target, on, place) {
+  if (/^https?:/i.test(target)) openUrl(target, on);
+  else if (!PAGE.test(target) || !await openPage(target, on)) openDoc(target, on, place);
+}
