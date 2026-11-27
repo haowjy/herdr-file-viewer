@@ -11,37 +11,36 @@ This repo holds two Herdr pieces, each in its own folder with a `RECIPE.md` and 
 | [`viewer/`](viewer/RECIPE.md) | The core mod. Works on its own. |
 | [`viewer-addons/`](viewer-addons/RECIPE.md) | Three clones of Herdr's Files panel, tab bar and `+` menu, plus a cloned `dock-main` layout that uses them. Install for a right-click menu, a Doc… row and card-style panes. |
 
-## Install both by default
+## Install
 
-One command installs `viewer`, the three addon mods and the `dock-main` layout:
+Ask the agent running in Herdr:
 
-```sh
-tmp=$(mktemp -d) && git clone -q https://github.com/haowjy/herdr-file-viewer.git "$tmp/repo" && cp -R -n "$tmp/repo/viewer/mods/." ~/.config/herdr-app/mods/ && cp -R -n "$tmp/repo/viewer-addons/mods/." ~/.config/herdr-app/mods/ && cp -R -n "$tmp/repo/viewer-addons/layouts/." ~/.config/herdr-app/layouts/ && rm -rf "$tmp"
+```text
+Read ~/.config/herdr-app/AGENTS.md, then add these two pieces:
+https://github.com/haowjy/herdr-file-viewer/tree/main/viewer
+https://github.com/haowjy/herdr-file-viewer/tree/main/viewer-addons
 ```
 
-Then merge this key into your `keys.json`, keeping your other bindings. On Linux or Windows use `ctrl-o`.
+The agent reads each `RECIPE.md`, warns you that the viewer runs programs and reaches the network, copies the mods and layout, and merges the `cmd-o` key from `viewer/keys.json`. To install only the core mod, paste just the first link.
 
-```json
-{ "global": { "cmd-o": "mod.open:viewer" } }
-```
-
-Check what you installed:
+By hand: copy the `mods/` folders from both pieces into `~/.config/herdr-app/mods/`, the `layouts/` folder from `viewer-addons/` into `~/.config/herdr-app/layouts/`, and merge `viewer/keys.json` into your `keys.json` (on Linux or Windows use `ctrl-o`). Then check them:
 
 ```sh
 for m in viewer viewer-files viewer-tabs viewer-new-menu; do herdr-app check "mods/$m"; done
 ```
 
-Press Cmd-O to open the picker, or open a file directly:
+## Use
 
-```sh
-herdr-app do tab.new --name "README" --mod viewer --props '{"file":"/abs/path/README.md"}'
-```
+- Press Cmd-O to open the picker. It lists docs and localhost URLs the focused terminal printed, and the tracked and untracked docs in its repo. Type to filter, or type `~/…` or `/…` to browse. Enter opens beside the pane; Cmd/Ctrl+Enter opens a new tab.
+- Open a file directly with:
 
-`props` can be `{"file": "…"}`, `{"dir": "…"}` (shows that folder's README if it has one), or `{"dir": "…", "empty": true}` (blank). Add `"on": "machine"` from `hc machine ls` to read a file on another machine.
+  ```sh
+  herdr-app do tab.new --name "README" --mod viewer --props '{"file":"/abs/path/README.md"}'
+  ```
 
-The layout is installed but not selected. Press `cmd-shift-l` and choose `dock-main` to activate the addons; your current layout is unchanged. `ctrl-alt-shift-escape` always returns to Herdr's default layout.
-
-If you only want the core mod, copy `viewer/mods/viewer/` into `~/.config/herdr-app/mods/` instead and skip the rest.
+  `props` can be `{"file": "…"}`, `{"dir": "…"}` (shows that folder's README if it has one), or `{"dir": "…", "empty": true}` (blank). Add `"on": "machine"` from `hc machine ls` to read a file on another machine.
+- Click a Mermaid diagram to zoom and pan it. Click a diagram in Markdown only after answering whether mermaid.ink may draw it, or install `mmdc` to keep the source on your computer.
+- The `dock-main` layout is installed but not selected. Press `cmd-shift-l` and choose it to activate the addons; your current layout is unchanged. `ctrl-alt-shift-escape` always returns to Herdr's default layout.
 
 ## Privacy notes
 
