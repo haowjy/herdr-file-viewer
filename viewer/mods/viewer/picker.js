@@ -112,8 +112,21 @@ export default class Picker extends View {
     return [...search(mentioned, q), ...search(this.repo.filter(i => !seen.has(i.target)), q)].slice(0, 100);
   }
 
-  // Enter opens in this tab, ⌘Enter in a new one; on a folder, Enter and Tab go into it and
-  // ⌘Enter opens it as a tab. Tab completes a path into the input.
+  // ⌘Enter with no row highlighted: open the folder the typed path names, not the list's parent.
+  openHere(cx) {
+    const q = this.filter.trim();
+    if (!/^[~/]/.test(q)) return;
+    cx.spawn(async cx => {
+      try {
+        const dir = normalize(await expand(q, this.on));
+        await list(dir, this.on); // only a folder can be listed
+        this.choose({ target: dir, dir: true, typed: q }, "cmd", cx);
+      } catch { this.error = `No folder ${q} on ${this.on ?? "this Mac"}`; cx.notify(); }
+    });
+  }
+
+  // Click selects. Enter opens in this tab, ⌘Enter in a new one; on a folder, Enter and Tab go
+  // into it while double-click or ⌘Enter opens it as a tab. Tab completes a path into the input.
   choose(item, how, cx) {
     if (!item) return;
     const place = how === "cmd" ? "tab" : "split", complete = how === "tab-key";
@@ -134,7 +147,11 @@ export default class Picker extends View {
     const place = url ? (this.on ? `${this.on} · browser` : "browser") : where(dirname(item.target), this.on);
     return h_flex().id(`pick-${i}`).h(34).flex_none().px(10).gap(10).items_center().rounded(7).cursor_pointer()
       .when(i === this.at, el => el.bg(t.hover)).hover(s => s.bg(t.hover))
-      .on_click((_e, cx) => this.choose(item, "enter", cx))
+      .on_click((e, cx) => {
+        if (!item.dir) return this.choose(item, "enter", cx);
+        if (e.click_count > 1) this.choose(item, "cmd", cx); // double-click opens
+        else { this.at = i; cx.notify(); } // click selects; Enter descends
+      })
       .child(svg(`mods/viewer/icons/${kind}.svg`).size(15).flex_none().text_color(kind === "globe" ? t.accent : t.muted))
       .child(div().flex_none().text_color(kind === "file" ? t.muted : t.foreground).child(item.dir ? name + "/" : name))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(item.typed ? "" : place));
@@ -149,7 +166,10 @@ export default class Picker extends View {
         else if (e.key === "down") this.at = Math.min(this.at + 1, rows.length - 1);
         else if (e.key === "up") this.at = Math.max(this.at - 1, 0);
         else if (e.key === "tab") this.choose(rows[this.at], "tab-key", cx);
-        else if (e.key === "enter" && (e.modifiers.platform || e.modifiers.control)) this.choose(rows[this.at], "cmd", cx);
+        else if (e.key === "enter" && (e.modifiers.platform || e.modifiers.control)) {
+          const item = rows[this.at];
+          if (item) this.choose(item, "cmd", cx); else this.openHere(cx);
+        }
         else return;
         cx.stop_propagation(); cx.notify();
       })
@@ -162,7 +182,7 @@ export default class Picker extends View {
             : this.filter.trim() ? "No docs match" : this.error ?? (!this.terminal ? "Search the docs here, or type a path" : this.items ? "This terminal hasn't printed any docs or pages yet" : "Reading the terminal…")))))
       .when(live.length > 0, el => el.child(v_flex().flex_none().pt(6).border_t(1).border_color(t.border).children(live)))
       .child(div().text_size(11).text_color(t.dim).child(this.opening ? `Opening ${basename(this.opening)}…`
-        : "Enter opens in this tab · ⌘Enter in a new tab"));
+        : "Enter opens a file / enters a folder · ⌘Enter opens a new tab · double-click a folder to open it"));
   }
 }
 

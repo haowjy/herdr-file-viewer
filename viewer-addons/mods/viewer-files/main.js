@@ -3,7 +3,7 @@
 // Other files keep the panel's own preview.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, openOverlay } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, openOverlay, run } from "herdr";
 
 // The doc mod owns opening (it can't be imported across mods): a doc or page opens through a
 // one-row doc popup ("Opening …") that opens it as a click would and closes; right-click opens doc's menu, which
@@ -162,9 +162,22 @@ export default class Files extends View {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[`${this.root}/${path}`];
       out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
-        .on_click((_e, cx) => entry.dir ? this.toggle(path, cx)
-          : DOC.test(path) || PAGE.test(path) ? popup({ open: { path: `${this.root}/${path}`, on: this.on ?? null } }, 1) : this.show(path, cx))
+        .on_click((e, cx) => {
+          if (entry.dir) {
+            if (e.click_count > 1) {
+              const at = `${this.root}/${path}`;
+              run("pane.split", { direction: "right", mod: "viewer", props: { dir: at, on: this.on ?? null } });
+              return;
+            }
+            this.toggle(path, cx);
+            return;
+          }
+          if (e.click_count > 1) return; // the first click already opened it
+          if (DOC.test(path) || PAGE.test(path)) popup({ open: { path: `${this.root}/${path}`, on: this.on ?? null } }, 1);
+          else this.show(path, cx);
+        })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); menu(`${this.root}/${path}`, this.on ?? null, entry.dir); })
+        .when(entry.dir, el => el.tooltip("Double-click to open in a viewer · right-click for options"))
         .child(entry.dir ? svg(`mods/viewer-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
         .child(svg(`mods/viewer-files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
         .child(div().flex_1().min_w(0).truncate().child(entry.name))

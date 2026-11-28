@@ -31,7 +31,7 @@ for m in viewer viewer-files viewer-tabs viewer-new-menu; do herdr-app check "mo
 
 ## Use
 
-- Press Cmd-O to open the picker. It lists docs and localhost URLs the focused terminal printed, and the tracked and untracked docs in its repo. Type to filter, or type `~/…` or `/…` to browse. Enter opens beside the pane; Cmd/Ctrl+Enter opens a new tab.
+- Press Cmd-O to open the picker. It lists docs and localhost URLs the focused terminal printed, and the tracked and untracked docs in its repo. Type to filter, or type `~/…` or `/…` to browse. Clicking a row selects it; Enter opens a file beside the pane and descends into a folder; double-clicking a folder or pressing Cmd/Ctrl+Enter opens it in a new tab (with no row highlighted, Cmd/Ctrl+Enter opens the folder you typed).
 - Open a file directly with:
 
   ```sh
@@ -39,6 +39,7 @@ for m in viewer viewer-files viewer-tabs viewer-new-menu; do herdr-app check "mo
   ```
 
   `props` can be `{"file": "…"}`, `{"dir": "…"}` (shows that folder's README if it has one), or `{"dir": "…", "empty": true}` (blank). Add `"on": "machine"` from `hc machine ls` to read a file on another machine.
+- In the Files panel, single-click a folder to expand it; double-click to open that folder in a viewer pane beside the focused one, just like a doc. Right-click keeps the full menu.
 - Click a Mermaid diagram to zoom and pan it. Click a diagram in Markdown only after answering whether mermaid.ink may draw it, or install `mmdc` to keep the source on your computer.
 - The `dock-main` layout is installed but not selected. Press `cmd-shift-l` and choose it to activate the addons; your current layout is unchanged. `ctrl-alt-shift-escape` always returns to Herdr's default layout.
 

@@ -13,7 +13,7 @@ Read files inside Herdr: Markdown rendered as text, Mermaid fences drawn as diag
 
 ## How it behaves
 
-- Cmd-O (Ctrl-O off macOS) opens the picker. It reads the focused terminal's last 3000 lines for doc paths and localhost URLs, joining lines an agent wrapped, then checks which paths exist on that machine. It also indexes the repo's tracked and untracked docs. Type to filter on every word; type `~/…` or `/…` to browse, with Tab/Enter to descend or complete. Enter opens beside the pane, Cmd/Ctrl+Enter opens a new tab, Escape closes.
+- Cmd-O (Ctrl-O off macOS) opens the picker. It reads the focused terminal's last 3000 lines for doc paths and localhost URLs, joining lines an agent wrapped, then checks which paths exist on that machine. It also indexes the repo's tracked and untracked docs. Type to filter on every word; type `~/…` or `/…` to browse. Clicking a row selects it; Tab/Enter descends into a folder or completes a path. Enter opens a file beside the pane; a folder opens as a tab on double-click or Cmd/Ctrl+Enter (with no row highlighted, Cmd/Ctrl+Enter opens the typed folder). Escape closes.
 - Clicking a Markdown file in the list shows it. An HTML file opens in the browser. Links inside Markdown navigate within the tab (relative to the file's folder); http(s) and mailto go to the browser. The folder list follows the file's folder; the header's crumbs can move the list elsewhere.
 - Mermaid: a local `mmdc` is used when installed (PATH, then the login shell; Google Chrome on macOS when present). Otherwise the person is asked before the diagram's source is sent to mermaid.ink; "Show source" keeps it local and "Always" is remembered in shared state.
 - Click a diagram for a zoom window: +/−, Cmd/Ctrl+scroll, pinch, drag to pan, Fit, Expand.
