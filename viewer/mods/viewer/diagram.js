@@ -8,11 +8,14 @@ import { v_flex, h_flex } from "gpui-base";
 import { theme, closeOverlay, openOverlay } from "herdr";
 
 export default class Diagram extends View {
-  init(p = {}) {
+  init(p = {}, cx) {
     this.d = p.diagram; this.overlay = p.overlay;
     this.scale = null; // null: fit, until the person zooms
     this.x = 0; this.y = 0;
     this.size = null;
+    // A window overlay doesn't take the keyboard on open, so focus it ourselves to let Esc close.
+    this.focus = cx.focus_handle();
+    cx.timer.after(0, () => this.focus.focus());
   }
 
   fit() {
@@ -42,6 +45,12 @@ export default class Diagram extends View {
     if (this.size && this.scale === null) this.center(this.fit());
     const scale = this.scale ?? this.fit();
     return v_flex().id("diagram").size_full().bg(t.background).text_color(t.foreground)
+      .track_focus(this.focus)
+      .on_key_down((e, cx) => {
+        if (e.key !== "escape") return;
+        cx.stop_propagation();
+        closeOverlay(this.overlay);
+      })
       .child(h_flex().h(36).flex_none().px(10).gap(4).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().child(this.d.title ?? "Diagram"))
         .child(button("dg-out", { label: "−", tip: "Zoom out" }, cx => this.zoom(1 / 1.25, null, cx), t))

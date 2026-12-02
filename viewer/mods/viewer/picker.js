@@ -3,40 +3,310 @@
 // next, then keeps only paths that exist on the terminal's machine.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { focused, panes, spaces, hc, exec, theme, closeOverlay } from "herdr";
-import { basename, dirname, join, normalize, expand, homeOf, list, where } from "./paths.js";
-import { openAny, openDoc } from "./pages.js";
+import { focused, panes, spaces, hc, exec, theme, checking, closeOverlay, setShared } from "herdr";
+import { PAGE, basename, dirname, normalize, expand, homeOf, where } from "./paths.js";
+import { openAny, openDoc, OPEN_HERE } from "./pages.js";
 import { runningRows } from "./serving.js";
 import { iconFor } from "./ui.js";
 
 const PATH = /(?:~|\.{0,2})?\/?[\w@.+~-]+(?:\/[\w@.+-]+)*\.(?:md|mdx|markdown|html?)(?![\w/])/gi;
 const URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?![:\w<])[^\s)"'<>\]]*/gi; // not "localhost:<port>"
 
-function candidates(text) {
-  const lines = text.split("\n").map(l => l.trim().replace(/^[•●*>-]\s*/, "")), seen = new Map();
-  lines.forEach((line, i) => {
-    // A wrapped path can span several lines: try the line joined to up to three after it.
-    const forms = [line];
-    for (let j = i + 1; j < Math.min(i + 4, lines.length) && /[\w./~-]$/.test(forms.at(-1)) && lines[j]; j++) forms.push(forms.at(-1) + lines[j].replace(/^\(/, ""));
-    for (const s of forms) {
-      for (const m of s.matchAll(PATH)) seen.set(m[0].replace(/^\(/, ""), i);
-      for (const m of s.matchAll(URL)) seen.set(m[0].replace(/[.,;:]+$/, ""), i);
+// Keep newest occurrences first without sorting terminal scrollback in QuickJS.
+async function candidates(text, cx) {
+  const lines = text.split("\n"), seen = new Set();
+  let budget = 16000; // apply the argv budget here, so QuickJS never holds unusable candidates
+  const clean = line => line.trim().replace(/^[•●*>-]\s*/, "");
+  const add = s => {
+    if (seen.has(s) || seen.size >= 1000) return;
+    budget -= s.length + 1;
+    if (budget >= 0) seen.add(s);
+  };
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const forms = [clean(lines[i])];
+    for (let j = i + 1; j < Math.min(i + 4, lines.length) && /[\w./~-]$/.test(forms.at(-1)); j++) {
+      const next = clean(lines[j]);
+      if (!next) break;
+      forms.push(forms.at(-1) + next.replace(/^\(/, ""));
     }
-  });
-  return [...seen.entries()].sort((a, b) => b[1] - a[1]).map(([s]) => s);
+    const urls = [...forms[0].matchAll(URL)].map(m => m[0].replace(/[.,;:]+$/, ""));
+    // Only a join that continues a URL invents a path; a separate wrapped path on the same
+    // line is still real and must be recovered.
+    const joinsUrl = /^https?:/i.test(forms[0].split(/\s+/).at(-1) ?? "");
+    for (let k = 0; k < forms.length; k++) {
+      if (k === 0 || !joinsUrl) for (const m of forms[k].matchAll(PATH)) add(m[0]);
+    }
+    for (const url of urls) add(url);
+    if (seen.size >= 1000 || budget < 0) break;
+    if (i % 150 === 0) await cx.sleep(0);
+  }
+  return seen;
 }
 
-// Docs and pages in the terminal's repo (git's list, else a shallow find), for word search.
-const INDEX = 'cd "$1" 2>/dev/null || exit 0; if top=$(git rev-parse --show-toplevel 2>/dev/null); then cd "$top" && git ls-files -co --exclude-standard -- "*.md" "*.mdx" "*.markdown" "*.html" "*.htm" | head -5000 | sed "s|^|$top/|"; else find "$PWD" -maxdepth 4 \\( -name node_modules -o -name ".?*" \\) -prune -o -type f \\( -name "*.md" -o -name "*.mdx" -o -name "*.html" -o -name "*.htm" \\) -print | head -5000; fi';
+// The same argv-only helper runs here or on the terminal's machine. Store the full
+// index there; only a bounded page crosses exec's stdout limit into QuickJS.
+const PICKER = String.raw`import heapq
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
 
-// Every word of the query in the path; a hit in the file name ranks first.
-function search(items, q) {
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  return items.map(i => ({ i, t: i.target.toLowerCase() }))
-    .filter(({ t }) => words.every(w => t.includes(w)))
-    .sort((a, b) => Number(!basename(a.t).includes(words[0])) - Number(!basename(b.t).includes(words[0])))
-    .map(({ i }) => i);
+LIMIT = 100_000
+INDEX_BYTES = 64 * 1024**2
+PAGE_BYTES = 128 * 1024
+DOCS = (".md", ".mdx", ".markdown", ".html", ".htm")
+
+
+def encoded(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def reply(rows, partial=False):
+    # JSON is one framed response: never accept even the intact prefix of a short read.
+    page, size = [], 64
+    for row in rows:
+        try:
+            record = encoded(row)
+        except UnicodeEncodeError:
+            partial = True
+            continue
+        size += len(record) + 1
+        if size > PAGE_BYTES:
+            partial = True
+            break
+        page.append(record)
+    sys.stdout.buffer.write(b'{"partial":' + (b'true' if partial else b'false')
+                            + b',"rows":[' + b','.join(page) + b']}\n')
+
+
+def nul_records(stream):
+    tail = b""
+    while True:
+        chunk = stream.read1(65536)
+        if not chunk:
+            if tail:
+                raise ValueError("Incomplete path record")
+            return
+        records = (tail + chunk).split(b"\0")
+        tail = records.pop()
+        yield from map(os.fsdecode, records)
+
+
+def git_paths(root):
+    with subprocess.Popen(["git", "ls-files", "-z", "-co", "--exclude-standard", "--",
+                           *(":(icase)*" + ext for ext in DOCS)], cwd=root,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as git:
+        try:
+            yield from nul_records(git.stdout)
+            if git.wait():
+                raise OSError("git ls-files failed")
+        finally:
+            if git.poll() is None:
+                git.kill()
+
+
+def shallow_paths(root, failed):
+    for folder, dirs, files in os.walk(root, onerror=failed):
+        rel = os.path.relpath(folder, root)
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "node_modules"
+                   and (rel == "." or rel.count("/") < 2)]
+        for name in files:
+            if not name.startswith(".") and name.lower().endswith(DOCS):
+                yield os.path.join(rel, name) if rel != "." else name
+
+
+def build(roots):
+    cache = os.path.join(os.path.expanduser("~"), ".cache", "herdr-viewer", "picker")
+    os.makedirs(cache, mode=0o700, exist_ok=True)
+    # The overlay can be dismissed by Herdr without calling JS.
+    with os.scandir(cache) as entries:
+        for entry in entries:
+            try:
+                if entry.name.startswith("index-") and entry.stat().st_mtime < time.time() - 86400:
+                    os.unlink(entry.path)
+            except FileNotFoundError:
+                pass
+
+    partial = False
+
+    def failed(_):
+        nonlocal partial
+        partial = True
+
+    def paths():
+        work = os.path.expanduser("~/.meridian/git")
+        try:
+            with os.scandir(work) as entries:
+                roots.extend(e.path for e in entries if e.is_dir())
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            failed(error)
+        visited = set()
+        for root in dict.fromkeys(roots):
+            try:
+                root = os.path.abspath(os.path.expanduser(root))
+                try:
+                    top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"],
+                                                  cwd=root, stderr=subprocess.DEVNULL)
+                    root, git = os.fsdecode(top[:-1]), True
+                except (subprocess.CalledProcessError, FileNotFoundError):
+                    git = False
+                if root not in visited:
+                    visited.add(root)
+                    yield from ((root, rel) for rel in
+                                (git_paths(root) if git else shallow_paths(root, failed)))
+            except (OSError, ValueError) as error:
+                failed(error)
+
+    size, seen = 0, set()
+    with tempfile.NamedTemporaryFile(dir=cache, prefix="index-", delete=False) as index:
+        # Stop consuming git/find output at a complete record, not a stdout byte limit.
+        stream = paths()
+        try:
+            for root, rel in stream:
+                target = os.path.normpath(os.path.join(root, rel))
+                if target in seen or not os.path.isfile(target):
+                    continue
+                record = os.fsencode(target) + b"\0"
+                size += len(record)
+                if len(seen) == LIMIT or size > INDEX_BYTES:
+                    partial = True
+                    break
+                seen.add(target)
+                index.write(record)
+        finally:
+            stream.close()
+    reply([index.name, project_root(roots[0]) if roots else ""], partial)
+
+
+# Rank against the same root the index enumerates, not the pane's subdirectory.
+def project_root(root):
+    try:
+        top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"],
+                                      cwd=root, stderr=subprocess.DEVNULL)
+        return os.fsdecode(top[:-1])
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return os.path.abspath(os.path.expanduser(root))
+
+
+def ordered(text, part):
+    start, end = -1, 0
+    for char in part:
+        pos = text.find(char, end)
+        if pos < 0:
+            return None
+        if start < 0:
+            start = pos
+        end = pos + 1
+    return end - start - len(part), start
+
+
+def matcher(query, focus):
+    query = query.casefold()
+    focus = focus.rstrip("/").casefold()
+    slash = "/" in query
+    parts = [p for p in query.split("/") if p] if slash else ["".join(query.split())]
+    if not parts or not all(parts):
+        return lambda _: None
+
+    def rank(path):
+        path = path.casefold()
+        name = path.rpartition("/")[2]
+        # The focused project wins ties against unrelated roots before the row cap.
+        preferred = 0 if focus and (path == focus or path.startswith(focus + "/")) else 1
+        if path == query or path.endswith("/" + query):
+            return (0, preferred, 0, 0)
+        if query in name or (slash and query in path):
+            return (1, preferred, int(not name.startswith(query)), len(name))
+        if slash:
+            segments = iter(path.split("/"))
+            gaps = offset = 0
+            for part in parts:
+                for segment in segments:
+                    fit = ordered(segment, part)
+                    if fit is not None:
+                        gaps += fit[0]
+                        offset += fit[1]
+                        break
+                else:
+                    return None
+            return (2, preferred, gaps, offset)
+        fit = ordered(name, parts[0])
+        if fit is not None:
+            return (2, preferred, *fit)
+        fit = ordered(path, parts[0])
+        if fit is not None:
+            return (3, preferred, *fit)
+
+    return rank
+
+
+def search(index, query, focus, printed):
+    rank = matcher(query, focus)
+
+    def ranked():
+        # Recent terminal mentions win ties.
+        recent = {target: n for n, target in enumerate(printed)}
+        unindexed = set(printed)
+        if index:
+            with open(index, "rb") as records:
+                for target in nul_records(records):
+                    unindexed.discard(target)
+                    score = rank(target)
+                    if score is not None:
+                        yield score, recent.get(target, len(recent)), target
+        for target in printed:
+            if target in unindexed:
+                score = rank(target)
+                if score is not None:
+                    yield score, recent[target], target
+
+    reply(row[2] for row in heapq.nsmallest(100, ranked()))
+
+
+def browse(folder, prefix):
+    prefix = prefix.casefold()
+    partial = False
+
+    def ranked():
+        nonlocal partial
+        with os.scandir(folder) as entries:
+            for n, entry in enumerate(entries):
+                if n == LIMIT:
+                    partial = True
+                    return
+                name = entry.name.casefold()
+                if name == ".git" or (name.startswith(".") and not prefix.startswith(".")):
+                    continue
+                if prefix in name:
+                    yield not name.startswith(prefix), not entry.is_dir(), name, entry.path
+
+    rows = heapq.nsmallest(100, ranked())
+    reply(([path, not file] for _, file, _, path in rows), partial)
+
+
+action, *args = sys.argv[1:]
+if action == "build":
+    build(args)
+elif action == "search":
+    index, query, focus, *printed = args
+    search(index, query, focus, printed)
+elif action == "browse":
+    browse(*args)
+`;
+
+async function pickerExec(on, action, ...args) {
+  const r = await exec("python3", ["-c", PICKER, action, ...args], { on });
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "Picker command failed");
+  const page = JSON.parse(r.stdout);
+  if (typeof page.partial !== "boolean" || !Array.isArray(page.rows)) throw new Error("Incomplete picker response");
+  return page;
 }
+
+const targetRows = paths => paths.map(target => ({ target }));
 
 export default class Picker extends View {
   init(p = {}, cx) {
@@ -45,100 +315,170 @@ export default class Picker extends View {
     const f = focused(), terminal = f?.terminal, space = spaces().find(s => s.active);
     this.on = terminal ? (terminal.includes("/") ? terminal.split("/")[0] : null) : space?.machine ?? null;
     const cwd = (f?.pane && panes().find(p => p.pane === f.pane)?.cwd) || f?.cwd || space?.folder;
+    // The pane under this popup, captured before the popup takes focus. A Viewer there can
+    // navigate in place instead of opening another pane (Enter only; Cmd+Enter still opens new).
+    const pane = f?.pane ?? panes().find(p => p.focused)?.pane;
+    this.sourcePane = panes().find(p => p.pane === pane)?.mod === "viewer" ? pane : null;
     this.terminal = terminal;
-    this.items = terminal ? null : []; this.repo = []; this.dirs = new Map(); this.at = 0; this.filter = "";
+    this.focus = cwd ?? ""; // the focused project wins ranking ties
+    this.printed = terminal ? null : [];
+    this.index = null; // null while building; an empty path means the build failed
+    this.at = 0; this.filter = ""; this.results = []; this.queryId = 0;
+    this.status = terminal ? "Reading the terminal…" : "Search project docs, or type a path";
     this.input = InputState.new({ placeholder: "Search docs, or type a path (~/…)" });
-    this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.at = 0; this.browse(cx); cx.notify(); });
-    this.input.on("submit", (_e, cx) => this.choose(this.rows()[this.at], "enter", cx));
+    this.input.on("change", (_e, cx) => this.refresh(cx));
+    this.input.on("submit", (_e, cx) => this.choose(this.results[this.at], "enter", cx));
     this.input.focus();
-    cx.timer.after(400, () => this.input.focus());
     this.handle = cx.focus_handle();
+    if (checking()) return;
+    cx.timer.after(400, () => this.input.focus());
+
     if (terminal) cx.spawn(async cx => {
       try {
-        const r = await hc(["read", terminal, "--lines", "3000"]);
-        const targets = []; // newest first, URLs as printed, paths made absolute
-        for (const s of candidates(r.stdout)) {
-          const t = /^https?:/i.test(s) || s.startsWith("/") ? s : s.startsWith("~") ? await expand(s, this.on) : cwd ? normalize(`${cwd}/${s}`) : null;
-          if (t && !targets.includes(t)) targets.push(t);
+        const r = await hc(["read", terminal, "--lines", "3000", "--json"]);
+        if (r.code !== 0) throw new Error("Couldn't read the terminal");
+        const matches = await candidates(JSON.parse(r.stdout).text, cx);
+        const targets = new Set(), home = await homeOf(this.on).catch(() => null);
+        let budget = 16_000; // at most 48 KiB of argv data, including terminators
+        for (const s of matches) {
+          const t = /^(https?:|\/)/i.test(s) ? s : s.startsWith("~")
+            ? home && normalize(home + s.slice(1)) : cwd && normalize(`${cwd}/${s}`);
+          if (!t || targets.has(t)) continue;
+          budget -= t.length + 1;
+          if (budget < 0 || targets.size === 1000) break;
+          targets.add(t);
         }
-        const paths = targets.filter(t => t.startsWith("/"));
-        const ok = paths.length ? await exec("sh", ["-c", 'for p; do [ -f "$p" ] && printf "%s\\n" "$p"; done', "doc", ...paths], { on: this.on }) : { stdout: "" };
-        const exists = new Set(ok.stdout.split("\n"));
-        await homeOf(this.on).catch(() => {});
-        this.items = targets.filter(t => !t.startsWith("/") || exists.has(t)).map(target => ({ target }));
-      } catch (e) { this.error = String(e.message ?? e); this.items = []; }
-      cx.notify();
+        // Return positions rather than echoing paths through a second transport.
+        const ordered = [...targets];
+        const ok = await exec("sh", ["-c",
+          'n=0; for p; do n=$((n+1)); if [ -f "$p" ]; then printf "%s\\n" "$n"; fi; done; printf "done\\n"',
+          "doc", ...ordered], { on: this.on });
+        if (ok.code !== 0 || !ok.stdout.endsWith("done\n")) throw new Error("Couldn't check terminal paths");
+        const exists = new Set(ok.stdout.split("\n").map(Number));
+        this.printed = ordered.filter((t, i) => !t.startsWith("/") || exists.has(i + 1));
+      } catch {
+        this.printed = [];
+        this.terminalError = "Couldn't read the terminal's docs";
+      }
+      if (!this.closed && !this.pathQuery(this.filter)) this.refresh(cx);
     });
-    if (cwd) cx.spawn(async cx => {
-      const r = await exec("sh", ["-c", INDEX, "doc", cwd], { on: this.on }).catch(() => null);
-      this.repo = (r?.stdout ?? "").split("\n").filter(Boolean).map(target => ({ target }));
-      cx.notify();
-    });
-  }
 
-  // A query starting with ~ or / is a path: its folder, filtered by what follows the last "/".
-  pathQuery() {
-    const q = this.filter.trim();
-    if (!/^[~/]/.test(q)) return null;
-    const cut = q.lastIndexOf("/");
-    return cut < 0 ? { typed: "~/", name: "" } : { typed: q.slice(0, cut + 1), name: q.slice(cut + 1).toLowerCase() };
-  }
-
-  browse(cx) {
-    const pq = this.pathQuery();
-    if (!pq || this.dirs.has(pq.typed)) return;
-    this.dirs.set(pq.typed, null);
+    const roots = [...new Set([cwd,
+      ...spaces().filter(s => (s.machine ?? null) === this.on).map(s => s.folder)])].filter(Boolean);
     cx.spawn(async cx => {
       try {
-        const dir = (await expand(pq.typed, this.on)).replace(/(.)\/$/, "$1");
-        const entries = await list(dir, this.on).catch(() => { throw new Error(`No folder ${pq.typed} on ${this.on ?? "this Mac"}`); });
-        this.dirs.set(pq.typed, { entries: entries.map(e => ({ target: join(dir, e.name), name: e.name, dir: e.dir, typed: pq.typed + e.name })) });
-      } catch (e) { this.dirs.set(pq.typed, { entries: [], error: String(e.message ?? e) }); }
+        const { rows: [path, projectRoot], partial } = await pickerExec(this.on, "build", ...roots);
+        if (!path) throw new Error("Missing index path");
+        this.index = { path, partial, focus: projectRoot || this.focus };
+        if (this.closed) { this.discardIndex(); return; }
+      } catch {
+        this.index = { path: "", partial: true, focus: this.focus };
+      }
+      if (this.filter.trim() && !this.pathQuery(this.filter)) this.refresh(cx);
+    });
+  }
+
+  // Keep the path verbatim: even a trailing space can be part of a folder name.
+  pathQuery(q) {
+    if (q === "~") return { folder: "~/", prefix: "" };
+    if (!q.startsWith("~/") && !q.startsWith("/")) return null;
+    const cut = q.lastIndexOf("/") + 1;
+    return { folder: q.slice(0, cut), prefix: q.slice(cut) };
+  }
+
+  refresh(cx) {
+    const id = ++this.queryId;
+    this.filter = this.input.value();
+    const pq = this.pathQuery(this.filter), query = this.filter.trim();
+    this.results = []; this.at = 0;
+    const index = this.index;
+    if (!query) {
+      this.results = targetRows((this.printed ?? []).slice(0, 100));
+      this.status = this.terminalError ?? (!this.printed ? "Reading the terminal…"
+        : this.terminal ? "This terminal hasn't printed any docs or pages yet" : "Search project docs, or type a path");
+    } else {
+      this.status = pq ? "Listing…" : index ? "Matching…" : "Indexing projects…";
+    }
+    cx.notify();
+    if (!query || (!pq && !index)) return;
+
+    cx.spawn(async cx => {
+      await cx.sleep(100); // debounce both typed and programmatic changes
+      if (id !== this.queryId) return;
+      let rows, status;
+      try {
+        if (pq) {
+          const folder = await expand(pq.folder, this.on);
+          if (id !== this.queryId) return;
+          const page = await pickerExec(this.on, "browse", folder, pq.prefix);
+          rows = page.rows.map(([target, dir]) => ({ target, dir, typed: pq.folder + basename(target) }));
+          status = page.partial ? "Folder results are partial" : rows.length ? "" : "Nothing here matches";
+        } else {
+          const page = await pickerExec(this.on, "search", index.path, query, index.focus, ...(this.printed ?? []));
+          rows = targetRows(page.rows);
+          status = index.partial || page.partial ? "Project search is partial"
+            : !this.printed ? "Reading the terminal…"
+            : this.terminalError ?? (rows.length ? "" : "No docs match");
+        }
+      } catch {
+        rows = [];
+        status = pq ? `Can't list ${pq.folder} on ${this.on ?? "this Mac"}`
+          : `Search unavailable on ${this.on ?? "this Mac"}`;
+      }
+      if (id !== this.queryId) return;
+      this.results = rows; this.status = status;
       cx.notify();
     });
   }
 
-  rows() {
-    const pq = this.pathQuery();
-    if (pq) {
-      const all = this.dirs.get(pq.typed)?.entries ?? [];
-      const starts = all.filter(e => e.name.toLowerCase().startsWith(pq.name));
-      return [...starts, ...all.filter(e => !starts.includes(e) && e.name.toLowerCase().includes(pq.name))]
-        .filter(e => pq.name.startsWith(".") || !e.name.startsWith(".")).slice(0, 200);
-    }
-    const q = this.filter.trim(), mentioned = this.items ?? [];
-    if (!q) return mentioned;
-    const seen = new Set(mentioned.map(i => i.target));
-    return [...search(mentioned, q), ...search(this.repo.filter(i => !seen.has(i.target)), q)].slice(0, 100);
+  discardIndex() {
+    if (this.index?.path) exec("rm", ["-f", "--", this.index.path], { on: this.on }).catch(() => {});
   }
 
-  // ⌘Enter with no row highlighted: open the folder the typed path names, not the list's parent.
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.queryId++;
+    this.discardIndex();
+    closeOverlay(this.overlay);
+  }
+
+  // With no row highlighted, open the folder the typed path names, not its parent.
   openHere(cx) {
-    const q = this.filter.trim();
-    if (!/^[~/]/.test(q)) return;
+    const q = this.filter, id = this.queryId;
+    if (!this.pathQuery(q)) return;
     cx.spawn(async cx => {
       try {
         const dir = normalize(await expand(q, this.on));
-        await list(dir, this.on); // only a folder can be listed
-        this.choose({ target: dir, dir: true, typed: q }, "cmd", cx);
-      } catch { this.error = `No folder ${q} on ${this.on ?? "this Mac"}`; cx.notify(); }
+        if ((await exec("test", ["-d", dir], { on: this.on })).code !== 0) throw new Error("Not a folder");
+        if (id === this.queryId) this.choose({ target: dir, dir: true }, "cmd", cx);
+      } catch {
+        if (id === this.queryId) { this.status = `No folder ${q} on ${this.on ?? "this Mac"}`; cx.notify(); }
+      }
     });
   }
 
-  // Click selects. Enter opens in this tab, ⌘Enter in a new one; on a folder, Enter and Tab go
-  // into it while double-click or ⌘Enter opens it as a tab. Tab completes a path into the input.
+  // Folder click selects; Enter/Tab descend; double-click or ⌘Enter opens a folder tab.
   choose(item, how, cx) {
     if (!item) return;
-    const place = how === "cmd" ? "tab" : "split", complete = how === "tab-key";
-    if (item.dir && how === "cmd") { openDoc(item.target, this.on, "tab", true); closeOverlay(this.overlay); return; }
-    if (item.dir || (complete && item.typed)) {
+    const place = how === "cmd" ? "tab" : "split";
+    if (item.dir && how === "cmd") { openDoc(item.target, this.on, "tab", true); this.close(); return; }
+    if (item.dir || (how === "tab-key" && item.typed)) {
       this.input.set_value(item.typed + (item.dir ? "/" : ""));
-      this.filter = this.input.value(); this.at = 0; this.browse(cx); cx.notify();
+      this.refresh(cx);
       return;
     }
     if (this.opening) return; // one open at a time: a second Enter would race the first
     this.opening = item.target; cx.notify();
-    cx.spawn(async () => { await openAny(item.target, this.on, place); closeOverlay(this.overlay); }); // close once opened
+    // Enter over a Viewer replaces its doc in place for any local file (md, html, pdf, image).
+    // Cmd+Enter keeps opening a new tab; URLs always open in the browser.
+    if (how === "enter" && this.sourcePane && !/^https?:/i.test(item.target)) {
+      setShared(OPEN_HERE, { pane: this.sourcePane, path: item.target, on: this.on,
+        seq: `${Date.now()}-${Math.random()}` });
+      this.close();
+      return;
+    }
+    cx.spawn(async () => { await openAny(item.target, this.on, place); this.close(); });
   }
 
   row(item, i, t) {
@@ -148,6 +488,7 @@ export default class Picker extends View {
     return h_flex().id(`pick-${i}`).h(34).flex_none().px(10).gap(10).items_center().rounded(7).cursor_pointer()
       .when(i === this.at, el => el.bg(t.hover)).hover(s => s.bg(t.hover))
       .on_click((e, cx) => {
+        if (this.results[i] !== item) return;
         if (!item.dir) return this.choose(item, "enter", cx);
         if (e.click_count > 1) this.choose(item, "cmd", cx); // double-click opens
         else { this.at = i; cx.notify(); } // click selects; Enter descends
@@ -158,12 +499,13 @@ export default class Picker extends View {
   }
 
   render() {
-    const t = theme(), rows = this.rows(), live = this.filter.trim() ? [] : runningRows(t);
+    const t = theme(), rows = this.results, live = this.filter.trim() ? [] : runningRows(t);
     this.at = Math.min(this.at, Math.max(0, rows.length - 1));
     return v_flex().id("viewer-pick").track_focus(this.handle).size_full().min_h(0).p(14).gap(10).bg(t.popover).text_size(13)
       .on_key_down((e, cx) => {
-        if (e.key === "escape") closeOverlay(this.overlay);
-        else if (e.key === "down") this.at = Math.min(this.at + 1, rows.length - 1);
+        const rows = this.results;
+        if (e.key === "escape") this.close();
+        else if (e.key === "down") this.at = Math.min(this.at + 1, Math.max(0, rows.length - 1));
         else if (e.key === "up") this.at = Math.max(this.at - 1, 0);
         else if (e.key === "tab") this.choose(rows[this.at], "tab-key", cx);
         else if (e.key === "enter" && (e.modifiers.platform || e.modifiers.control)) {
@@ -178,11 +520,10 @@ export default class Picker extends View {
         .child(Input.new(this.input).flex_1().h_full()))
       .child(v_flex().id("viewer-pick-list").h(Math.min(380 - live.length * 34, Math.max(1, rows.length) * 34 + 4)).flex_none().overflow_y_scrollbar().children(rows.map((r, i) => this.row(r, i, t)))
         .when(!rows.length, el => el.child(div().p(10).text_color(t.dim)
-          .child(this.pathQuery() ? (this.dirs.get(this.pathQuery().typed)?.error ?? (this.dirs.get(this.pathQuery().typed) ? "Nothing here matches" : "Listing…"))
-            : this.filter.trim() ? "No docs match" : this.error ?? (!this.terminal ? "Search the docs here, or type a path" : this.items ? "This terminal hasn't printed any docs or pages yet" : "Reading the terminal…")))))
+          .child(this.status))))
       .when(live.length > 0, el => el.child(v_flex().flex_none().pt(6).border_t(1).border_color(t.border).children(live)))
       .child(div().text_size(11).text_color(t.dim).child(this.opening ? `Opening ${basename(this.opening)}…`
-        : "Enter opens a file / enters a folder · ⌘Enter opens a new tab · double-click a folder to open it"));
+        : rows.length && this.filter.trim() && this.status ? this.status
+        : "Search project docs · Enter opens a file / enters a folder · ⌘Enter opens a new tab · double-click a folder to open it"));
   }
 }
-

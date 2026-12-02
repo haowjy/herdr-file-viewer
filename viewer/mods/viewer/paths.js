@@ -4,6 +4,8 @@ import { exec, home, watchFolder } from "herdr";
 
 export const DOC = /\.(md|mdx|markdown)$/i;
 export const PAGE = /\.html?$/i;
+export const IMG = /\.(png|jpe?g|gif|webp|bmp|ico|svg)$/i;
+export const PDF = /\.pdf$/i;
 
 export const basename = p => String(p || "").split("/").filter(Boolean).pop() || "/";
 export const dirname = p => { const s = String(p).replace(/\/+$/, ""); const i = s.lastIndexOf("/"); return i > 0 ? s.slice(0, i) : "/"; };
@@ -32,6 +34,11 @@ export async function homeOf(on) {
 /** `~/x` → absolute, on that machine. */
 export async function expand(path, on) {
   return path === "~" || path.startsWith("~/") ? (await homeOf(on)) + path.slice(1) : path;
+}
+/** Does this path name a file (rather than a folder or nothing)? */
+export async function isFile(path, on) {
+  const r = await exec("sh", ["-c", 'test -f "$1"', "doc", path], { on });
+  return r.code === 0;
 }
 /** Absolute → `~/x` for display, when the home is already known. */
 export function tilde(path, on) {

@@ -2,13 +2,14 @@
 // around: the header's crumbs, back, links between docs.
 // props: { file: absolute path, on: machine or null }, or { dir, on }: a folder, its README
 // shown if it has one.
-import { View, div } from "gpui-kit";
+import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, ScrollHandle } from "gpui-base";
-import { readTextFile, theme, run, panes, spaces, shared, setShared } from "herdr";
-import { DOC, PAGE, basename, dirname, normalize, homeOf, watchChildren, join } from "./paths.js";
-import { openDoc, openPage, openUrl, serverOn } from "./pages.js";
+import { readTextFile, theme, run, panes, spaces, props, shared, setShared, openOverlay } from "herdr";
+import { DOC, PAGE, IMG, PDF, basename, dirname, normalize, expand, homeOf, watchChildren, join } from "./paths.js";
+import { openDoc, openPage, openUrl, openExternal, serverOn, OPEN_HERE } from "./pages.js";
+import { imageFor, drawImages } from "./image.js";
 import { button, copyPath, crumbs } from "./ui.js";
-import { segments, drawDiagrams, code, renderParts, online, rememberOnline } from "./document.js";
+import { segments, drawDiagrams, code, renderParts, table, online, rememberOnline } from "./document.js";
 import { Folder } from "./folder.js";
 import { serveRow, pageBanner } from "./serving.js";
 
@@ -28,6 +29,15 @@ export default class Viewer extends View {
     this.sizes = []; // each part's last height, to work out which section is on screen
     this.sections = shared(SECTIONS) ?? {}; // kept for other views and restarts
     this.section = 0; this.restoring = false;
+    this.img = null;
+    this.pollingStarted = false;
+    this.folderMachine = null;
+    this.navToken = 0;
+    // Cmd-O hands a file here (shared state) when this pane was focused under the popup.
+    const viewers = panes().filter(p => p.mod === "viewer");
+    this.pane = props().pane ?? (viewers.length === 1 ? viewers[0].pane : null);
+    this.lastNav = shared(OPEN_HERE)?.seq ?? null;
+    cx.timer.every(100, cx => this.openHere(cx));
     cx.timer.every(300, cx => this.remember(cx));
     this.folder = new Folder(this.on, {
       open: (path, cx) => this.open(path, cx),
@@ -50,26 +60,34 @@ export default class Viewer extends View {
       });
     }
     // Remote files can't be watched: poll the shown file and the list, cheaply.
-    if (this.on) cx.timer.every(4000, cx => { if (this.file) this.reload(cx); cx.spawn(cx => this.folder.relist(cx)); });
+    this.startPolling(cx);
   }
 
-  show(file, cx, remember = true) {
+  show(file, cx, remember = true, retitle = remember, on = this.on) {
     this.empty = false; // a file was chosen: this is a normal doc tab now
     if (this.file && this.parts) this.remember(cx); // save the place in the file we're leaving
-    if (remember && this.file) this.back.push(this.file);
+    const destOn = on ?? null;
+    if (remember && this.file && (this.file !== file || this.on !== destOn)) this.back.push({ on: this.on, file: this.file });
+    this.on = destOn;
+    this.folder.on = this.on;
+    this.folder.cancelLookups();
+    if (this.folder.dir !== dirname(file) || this.folderMachine !== this.on) { this.folder.browse(dirname(file), cx); this.folderMachine = this.on; }
     this.file = file;
     this.section = this.sections[file] ?? 0;
     this.restoring = this.section > 0; // don't let the poll overwrite it before the scroll lands
     if (this.restoring) cx.timer.after(500, () => { this.restoring = false; });
     this.sizes = [];
     this.seen = undefined; // what the last read showed (text, or an error); undefined: unread
+    this.img = null; // a drawn image: { path (under app home), w, h }
+    this.external = null; // a file the system app opens instead (a PDF)
+    this.navToken++;
     this.parts = null; this.code?.release(); this.code = null; this.error = null;
-    if (this.folder.dir !== dirname(file)) this.folder.browse(dirname(file), cx); // keep the list as it is
     this.reload(cx);
     this.watch?.cancel();
     this.watch = this.on ? null
       : watchChildren(dirname(file), () => this.file === file, (changed, cx) => { if (changed.some(c => c === file || c === dirname(file))) this.reload(cx); }, cx);
-    if (remember) this.retitle();
+    if (retitle && this.file) this.retitle();
+    this.startPolling(cx);
   }
 
   // Which section is at the top of the body. Parts are Markdown sections and diagrams;
@@ -91,23 +109,54 @@ export default class Viewer extends View {
 
   reload(cx) {
     const file = this.file;
+    const token = this.navToken;
+    const on = this.on;
+    if (PDF.test(file)) { this.external = file; cx.notify(); return; }
+    if (IMG.test(file)) {
+      const token = this.navToken;
+      cx.spawn(async cx => {
+        try {
+          const pic = await imageFor(file, this.on);
+          if (this.navToken !== token || this.file !== file) return;
+          this.img = { ...pic, file };
+          this.error = null;
+          cx.notify();
+        } catch (e) {
+          if (this.navToken !== token || this.file !== file) return;
+          this.img = null; this.error = `Can't load image: ${e.message ?? e}`; cx.notify();
+        }
+      });
+      return;
+    }
     cx.spawn(async cx => {
       // Each read's outcome replaces the last one's, error or not, so a failed poll clears
       // once a read succeeds again.
       const shown = seen => {
-        if (this.file !== file || seen === this.seen) return false;
+        if (this.navToken !== token || this.file !== file || seen === this.seen) return false;
         this.seen = seen; this.error = null; this.parts = null; this.code?.release(); this.code = null;
         return true;
       };
       try {
-        const text = await readTextFile(file, { on: this.on });
+        const text = await readTextFile(file, { on });
         if (!shown(text)) return;
         if (text === null) { this.error = "This file is gone"; return cx.notify(); }
         if (text.includes("\0")) { this.error = "Not a text file"; return cx.notify(); }
+        if (this.navToken !== token || this.file !== file) return;
+        if (/\.(csv|tsv)$/i.test(file)) {
+          this.parts = segments(table(text, /\.tsv$/i.test(file)));
+          cx.notify();
+          return;
+        }
+        if (/\.mmd$/i.test(file)) {
+          const parts = this.parts = [{ mermaid: text }];
+          cx.notify();
+          await this.draw(parts, cx);
+          return;
+        }
         if (DOC.test(file)) {
           const parts = this.parts = segments(text);
           cx.notify();
-          await this.draw(parts, cx);
+          await Promise.all([this.draw(parts, cx), this.drawImages(parts, file, cx)]);
         } else {
           this.code = code(file, text);
           cx.notify();
@@ -122,6 +171,23 @@ export default class Viewer extends View {
     await drawDiagrams(parts, this.online ?? online(), () => this.parts === parts, () => cx.notify());
   }
 
+  // `![alt](src)` parts, resolved beside the doc or fetched from a URL.
+  async drawImages(parts, file, cx) {
+    await drawImages(parts, file, this.on, () => this.parts === parts, () => cx.notify());
+  }
+
+  // Remote files can't be watched, so poll the shown file and the list. Installed once; the
+  // callback checks `this.on` so a switch back to this computer makes it a no-op.
+  startPolling(cx) {
+    if (!this.on || this.pollingStarted) return;
+    this.pollingStarted = true;
+    cx.timer.every(4000, cx => {
+      if (!this.on) return;
+      if (this.file) this.reload(cx);
+      cx.spawn(cx => this.folder.relist(cx));
+    });
+  }
+
   // This doc's pane, when it shares its tab: the focused doc pane, since this is only asked on
   // a click inside it (a copy can't tell which pane is its own).
   shared() {
@@ -133,21 +199,57 @@ export default class Viewer extends View {
     const me = this.shared();
     if (this.empty && !this.file) // keep the blank doc blank; see viewer-new-menu's Doc… row
       run("tab.new", { name: "Empty file", space: spaces().find(s => s.active)?.id, mod: "viewer", props: { dir: this.folder.dir, on: this.on, empty: true } });
-    else openDoc(this.file ?? this.folder.dir, this.on, "tab", !this.file);
+    else openDoc(this.file ?? this.folder.dir, this.on, "tab", !this.file); // always a Viewer tab, including a PDF's Open button
     if (me) run("pane.close", { pane: me.pane });
   }
 
   // After navigating, the tab is named after its file. Only when this doc is its tab's only
   // pane. A copy can't tell which pane is its own: navigating is a click, so it's the focused one.
   retitle() {
-    const me = panes().find(p => p.mod === "viewer" && p.focused);
+    const me = this.pane ? panes().find(p => p.pane === this.pane) : panes().find(p => p.mod === "viewer" && p.focused);
     if (me && panes().filter(p => p.tab === me.tab).length === 1) run("tab.rename", { id: me.tab, name: basename(this.file) });
   }
 
-  open(path, cx) {
-    if (PAGE.test(path)) cx.spawn(async cx => { if (!await openPage(path, this.on)) { this.show(path, cx); cx.notify(); } });
-    else this.show(path, cx);
+  // A file picked in Cmd-O while this pane was focused: take its place, like a sidebar click.
+  openHere(cx) {
+    const nav = shared(OPEN_HERE);
+    if (!nav || !this.pane || nav.seq === this.lastNav) return;
+    this.lastNav = nav.seq;
+    if (nav.pane !== this.pane) return;
+    this.open(nav.path, cx, true, true, nav.on ?? null);
+  }
+
+  open(path, cx, remember = true, retitle = remember, on = this.on) {
+    if (PAGE.test(path)) cx.spawn(async cx => { if (!await openPage(path, on)) { this.show(path, cx, remember, retitle, on); cx.notify(); } });
+    else if (PDF.test(path)) { cx.spawn(async cx => { await openExternal(path, on); }); this.show(path, cx, remember, retitle, on); }
+    else this.show(path, cx, remember, retitle, on);
     cx.notify();
+  }
+
+  // Right-click on a picture: copy its pixels or its path, or open it in a new tab.
+  imageContext(path, cx) {
+    cx.stop_propagation();
+    openOverlay({ kind: "popup", at: "pointer", width: 230, height: 3 * 30 + 8, mod: "viewer",
+      props: { menu: { image: { path, on: this.on } } } });
+  }
+
+  // An inline image's src is relative to the doc. Resolve it before offering copy/open actions.
+  inlineContext(src, cx) {
+    cx.stop_propagation();
+    const isUrl = /^https?:\/\//i.test(src);
+    let target = src;
+    if (!isUrl) try { target = decodeURIComponent(src); } catch { /* keep */ }
+    if (isUrl) {
+      openOverlay({ kind: "popup", at: "pointer", width: 230, height: 3 * 30 + 8, mod: "viewer",
+        props: { menu: { image: { path: target, on: null, url: true } } } });
+      return;
+    }
+    cx.spawn(async cx => {
+      const from = target === "~" || target.startsWith("~/") ? await expand(target, this.on) : target;
+      const path = normalize(from.startsWith("/") ? from : `${dirname(this.file)}/${from}`);
+      openOverlay({ kind: "popup", at: "pointer", width: 230, height: 3 * 30 + 8, mod: "viewer",
+        props: { menu: { image: { path, on: this.on } } } });
+    });
   }
 
   link(url, cx) {
@@ -165,7 +267,11 @@ export default class Viewer extends View {
     const go = (dir, cx) => { this.sidebar = true; this.folder.browse(dir, cx); }; // browsing needs the list
     return h_flex().h(36).flex_none().px(8).gap(2).items_center().border_b(1).border_color(t.border).text_size(13)
       .child(button("viewer-side", { icon: "panel-left", tip: this.showSide() ? "Hide folder" : "Show folder" }, cx => { this.sidebar = !this.showSide(); cx.notify(); }, t))
-      .when(this.back.length > 0, el => el.child(button("viewer-back", { icon: "chevron-left", tip: `Back to ${basename(this.back.at(-1))}` }, cx => { this.show(this.back.pop(), cx, false); cx.notify(); }, t)))
+      .when(this.back.length > 0, el => el.child(button("viewer-back", { icon: "chevron-left", tip: `Back to ${basename(this.back.at(-1).file)}` }, cx => {
+        const prev = this.back.pop();
+        this.show(prev.file, cx, false, true, prev.on ?? null);
+        cx.notify();
+      }, t)))
       .child(h_flex().flex_1().min_w(0).pl(4).gap(1).items_center().overflow_hidden()
         .when(Boolean(this.on), el => el.child(div().flex_none().pr(4).text_color(t.dim).child(`${this.on}:`)))
         .children(crumbs(this.empty ? at : dirname(at), this.on, { key: "crumb", keep: 3, current: this.folder.dir, go }, t))
@@ -200,12 +306,28 @@ export default class Viewer extends View {
       if (this.empty && !this.folder.error) return note("Empty file · choose a file from the folder list");
       return note(this.folder.entries ? "Choose a file from the folder list" : this.folder.error ?? "Loading…");
     }
+    if (this.external) return v_flex().p(24).gap(12).items_center()
+      .child(div().text_color(t.dim).child("PDFs open in your system viewer."))
+      .child(button("viewer-open-pdf", { label: `Open ${basename(this.external)}`, look: "raised" },
+        cx => openExternal(this.external, this.on), t));
+    if (this.img) {
+      const { path, w, h } = this.img;
+      const iw = Math.min(w, 780), ih = Math.max(1, Math.round(iw * h / w));
+      return div().id("viewer-image").size_full().min_h(0).min_w(0).overflow_y_scrollbar().flex().items_center().justify_center()
+        .cursor_pointer().tooltip("Click to zoom and pan")
+        .on_mouse_down("right", (_e, cx) => this.imageContext(this.file, cx))
+        // on_click is delivered on div/flex, not on image() itself.
+        .on_click(() => openOverlay({ kind: "window", key: "viewer-diagram", width: 0.8, height: 0.8, mod: "viewer",
+          props: { diagram: { image: path, w, h, title: basename(this.file) } } }))
+        .child(image(path).max_w_full().w(iw).h(ih).rounded(4));
+    }
     if (this.code) {
       const banner = PAGE.test(this.file) && this.on ? pageBanner(this.on, this.file, t) : null;
       return v_flex().size_full().min_h(0).when(Boolean(banner), el => el.child(banner)).child(Editor.new(this.code).flex_1().min_h(0));
     }
     if (!this.parts) return note("Loading…");
-    return renderParts(this.parts, { link: (url, cx) => this.link(url, cx), title: `Diagram in ${basename(this.file)}`,
+    return renderParts(this.parts, { link: (url, cx) => this.link(url, cx),
+      openContext: (src, cx) => this.inlineContext(src, cx), title: basename(this.file),
       choose: (yes, always, cx) => { if (always) rememberOnline(); this.online = yes; cx.spawn(cx => this.draw(this.parts, cx)); } }, t, this.scroll, this.sizes);
   }
 

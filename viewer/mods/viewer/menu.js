@@ -2,16 +2,33 @@
 // Always 3 rows: viewer-files sizes the popup by that (popups need a height).
 import { View, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, closeOverlay } from "herdr";
+import { theme, closeOverlay, appHome } from "herdr";
 import { PAGE } from "./paths.js";
-import { openAny, openDoc } from "./pages.js";
-import { copyPath } from "./ui.js";
+import { openAny, openDoc, openUrl } from "./pages.js";
+import { imageUrl } from "./image.js";
+import { copyPath, copyImage } from "./ui.js";
 
 export default class Menu extends View {
   init(p) { this.p = p; }
 
   items() {
-    const { path, on, dir } = this.p.menu, copy = { icon: "copy", label: "Copy path", run: cx => copyPath(cx, path) };
+    const menu = this.p.menu, image = menu.image;
+    // The viewer sends the image payload nested under `image`; fall back to the flat shape used by files.
+    const path = image ? image.path : menu.path;
+    const on = image ? image.on : menu.on;
+    const { dir } = menu;
+    const copy = { icon: "copy", label: "Copy path", run: cx => copyPath(cx, path) };
+    // Three rows, like the file menu: the popup's height is fixed when it opens.
+    if (image) return image.url
+      ? [{ icon: "copy", label: "Copy image", run: async cx => {
+          const pic = await imageUrl(path);
+          await copyImage(cx, `${appHome()}/${pic.path}`, null);
+        } },
+        { icon: "copy", label: "Copy image URL", run: cx => copyPath(cx, path) },
+        { icon: "globe", label: "Open in browser", run: () => openUrl(path, on) }]
+      : [{ icon: "copy", label: "Copy image", run: cx => copyImage(cx, path, on) },
+        copy,
+        { icon: "split-right", label: "Open in new tab", run: () => openDoc(path, on, "tab") }];
     if (dir) return [{ icon: "split-right", label: "Open in this tab", run: () => openDoc(path, on, "split", true) },
       { icon: "folder", label: "Open in new tab", run: () => openDoc(path, on, "tab", true) }, copy];
     if (PAGE.test(path)) return [{ icon: "globe", label: "Open in browser", run: () => openAny(path, on) },

@@ -13,9 +13,13 @@
 // on tunnels, viewer.local (the port on this Mac), so `terminals()` is the one record of what
 // runs. A localhost link an agent printed gets a tunnel only. Nothing listens beyond 127.0.0.1.
 import { exec, hc, run, notify, spaces, terminals, readTextFile, appHome } from "herdr";
-import { PAGE, basename } from "./paths.js";
+import { PAGE, PDF, basename } from "./paths.js";
+import { cacheFor } from "./image.js";
 
 const ROOTS = ".cache/herdr-viewer/roots"; // under that machine's home: the folders the server may hand out
+
+/** Shared channel from Cmd-O to the Viewer it was opened over: navigate in place. */
+export const OPEN_HERE = "viewer.open-here";
 
 // Allow a page's git repo (else its folder): the person is opening it. Never a whole home
 // folder or `/`: that would hand out every web-typed file there (a ~/Documents/tax.csv).
@@ -102,6 +106,20 @@ export async function openUrl(url, on) {
   } catch (e) { notify({ title: "Could not open", body: `${url}: ${e.message ?? e}`, level: "error" }); }
 }
 
+/** Open a binary file (a PDF) in the system app, like a page in the browser. A remote file is
+ *  copied into this Mac's cache first, since the system app can't read another machine's disk. */
+export async function openExternal(file, on) {
+  try {
+    const at = on ? (await cacheFor(file, on)).local : file;
+    const r = await exec("sh", ["-c", 'if command -v open >/dev/null 2>&1; then open "$1" && exit 0; fi; if command -v xdg-open >/dev/null 2>&1; then xdg-open "$1"; else exit 1; fi', "doc", at]);
+    if (r.code !== 0) throw new Error(r.stderr.trim() || "No system opener here");
+    return true;
+  } catch (e) {
+    notify({ title: "Could not open", body: `${file}: ${e.message ?? e}`, level: "error" });
+    return false;
+  }
+}
+
 /** A page in the browser: from disk on this Mac; through the machine's page server elsewhere.
  *  False when that machine isn't serving pages: the caller asks the person. */
 export async function openPage(file, on) {
@@ -121,5 +139,6 @@ export async function openPage(file, on) {
  *  on a machine that isn't serving pages opens as a doc tab, which offers to start it. */
 export async function openAny(target, on, place) {
   if (/^https?:/i.test(target)) openUrl(target, on);
+  else if (PDF.test(target)) await openExternal(target, on);
   else if (!PAGE.test(target) || !await openPage(target, on)) openDoc(target, on, place);
 }
