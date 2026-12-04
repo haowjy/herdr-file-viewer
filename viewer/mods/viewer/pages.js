@@ -12,7 +12,7 @@
 // labelled viewer.kind (server | tunnel), viewer.machine, viewer.port (the port on that machine) and,
 // on tunnels, viewer.local (the port on this Mac), so `terminals()` is the one record of what
 // runs. A localhost link an agent printed gets a tunnel only. Nothing listens beyond 127.0.0.1.
-import { exec, hc, run, notify, spaces, terminals, readTextFile, appHome } from "herdr";
+import { exec, hc, run, notify, spaces, terminals, readTextFile, appHome, window } from "herdr";
 import { PAGE, PDF, basename } from "./paths.js";
 import { cacheFor } from "./image.js";
 
@@ -73,11 +73,15 @@ async function tunnel(on, port) {
   if (!m) throw new Error(`No machine ${on}`);
   const local = await free(port) ? port
     : Number((await exec("python3", ["-c", "import socket;s=socket.socket();s.bind(('127.0.0.1',0));print(s.getsockname()[1])"])).stdout);
-  await start(["--name", `viewer-tun-${slug(on)}-${port}`.slice(0, 32), "--label", "viewer.kind=tunnel", "--label", `viewer.machine=${on}`,
+  const addr = await start(["--name", `viewer-tun-${slug(on)}-${port}`.slice(0, 32), "--label", "viewer.kind=tunnel", "--label", `viewer.machine=${on}`,
     "--label", `viewer.port=${port}`, "--label", `viewer.local=${local}`,
     "--", "ssh", "-N", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `${local}:127.0.0.1:${port}`, m.target]);
   const ok = await exec("sh", ["-c", 'for i in $(seq 50); do nc -z 127.0.0.1 "$1" && exit 0; sleep 0.1; done; exit 1', "doc", String(local)]);
-  if (ok.code !== 0) throw new Error(`The tunnel to ${on} didn't open`);
+  if (ok.code !== 0) {
+    const out = (await hc(["read", addr]).catch(() => ({ stdout: "" }))).stdout.trim();
+    await hc(["kill", addr]).catch(() => {});
+    throw new Error(out ? `The tunnel to ${on} didn't open: ${out}` : `The tunnel to ${on} didn't open`);
+  }
   return local;
 }
 
@@ -101,21 +105,35 @@ export async function serve(on) {
   return tunnel(on, port);
 }
 
+// On Linux, xdg-open runs the desktop app in the foreground (blocking exec() until it exits or
+// times out), and /usr/bin/open may be openvt rather than xdg-open. Detach xdg-open with stdio
+// closed so exec() returns immediately after verifying the opener exists.
+async function openInSystem(target) {
+  if (window()?.platform === "macos") {
+    const r = await exec("open", [target]);
+    if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not open");
+    return;
+  }
+  const r = await exec("sh", ["-c",
+    'if command -v xdg-open >/dev/null 2>&1; then trap "" HUP; xdg-open "$1" >/dev/null 2>&1 </dev/null & exit 0; fi; if command -v open >/dev/null 2>&1; then open "$1"; else exit 1; fi',
+    "doc", target]);
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "No system opener here");
+}
+
 export async function openUrl(url, on) {
   try {
     const m = on && /^(https?:\/\/)(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::(\d+))?/i.exec(url);
     if (m) url = url.replace(m[0], `${m[1]}localhost:${await tunnel(on, Number(m[2] || 80))}`);
-    await exec("open", [url]);
+    await openInSystem(url);
   } catch (e) { notify({ title: "Could not open", body: `${url}: ${e.message ?? e}`, level: "error" }); }
 }
 
 /** Open a binary file (a PDF) in the system app, like a page in the browser. A remote file is
- *  copied into this Mac's cache first, since the system app can't read another machine's disk. */
+ *  copied into this computer's cache first, since the system app can't read another machine's disk. */
 export async function openExternal(file, on) {
   try {
     const at = on ? (await cacheFor(file, on)).local : file;
-    const r = await exec("sh", ["-c", 'if command -v open >/dev/null 2>&1; then open "$1" && exit 0; fi; if command -v xdg-open >/dev/null 2>&1; then xdg-open "$1"; else exit 1; fi', "doc", at]);
-    if (r.code !== 0) throw new Error(r.stderr.trim() || "No system opener here");
+    await openInSystem(at);
     return true;
   } catch (e) {
     notify({ title: "Could not open", body: `${file}: ${e.message ?? e}`, level: "error" });
@@ -123,16 +141,21 @@ export async function openExternal(file, on) {
   }
 }
 
-/** A page in the browser: from disk on this Mac; through the machine's page server elsewhere.
+/** A page in the browser: from disk on this computer; through the machine's page server elsewhere.
  *  False when that machine isn't serving pages: the caller asks the person. */
-export async function openPage(file, on) {
-  if (!on) { exec("open", [file]); return true; }
-  const server = serverOn(on);
-  if (!server?.port) return false;
+export async function openPage(file, on, local = null) {
+  if (!on) {
+    try { await openInSystem(file); }
+    catch (e) { notify({ title: "Could not open page", body: `${file}: ${e.message ?? e}`, level: "error" }); }
+    return true;
+  }
+  const server = local == null ? serverOn(on) : null;
+  if (local == null && !server?.port) return false;
   try {
     const allow = await exec("sh", ["-c", ALLOW, "doc", file, ROOTS], { on });
     if (allow.code !== 0) throw new Error(allow.stderr.trim() || "couldn't allow its folder");
-    await exec("open", [`http://localhost:${await tunnel(on, server.port)}${file.split("/").map(encodeURIComponent).join("/")}`]);
+    const port = local ?? await tunnel(on, server.port);
+    await openInSystem(`http://localhost:${port}${file.split("/").map(encodeURIComponent).join("/")}`);
   }
   catch (e) { notify({ title: "Could not open page", body: `${file}: ${e.message ?? e}`, level: "error" }); }
   return true;
@@ -141,7 +164,7 @@ export async function openPage(file, on) {
 /** Open whatever a path or URL is: a doc in Herdr, a page or URL in the browser. A remote page
  *  on a machine that isn't serving pages opens as a doc tab, which offers to start it. */
 export async function openAny(target, on, place) {
-  if (/^https?:/i.test(target)) openUrl(target, on);
+  if (/^https?:/i.test(target)) await openUrl(target, on);
   else if (PDF.test(target)) await openExternal(target, on);
   else if (!PAGE.test(target) || !await openPage(target, on)) openDoc(target, on, place);
 }

@@ -4,6 +4,7 @@ import { basename, layoutNode } from "./paths.js";
 import { OPEN_PANEL } from "./pages.js";
 import { button } from "./ui.js";
 import { openAsTab, openAsTabButton } from "./move-to-tab.js";
+import { openPopout, popoutButton } from "./popout.js";
 import Viewer, { openInViewer } from "./viewer.js";
 
 const mailbox = Symbol.for(OPEN_PANEL);
@@ -16,6 +17,7 @@ export default class PanelDoc {
     this.doc.init({
       header: (visit, t, mark) => this.header(visit, t, mark),
       emptyText: () => "Choose a file from Files",
+      inset: 15,
       link: (path, cx) => this.open(path, cx, { on: this.doc.on }),
       current: () => this.space === activeSpace(),
       remoteVisible: () => {
@@ -29,7 +31,7 @@ export default class PanelDoc {
 
   close() { return this.doc.close(); }
 
-  syncSpace(cx) {
+  syncSpace() {
     const space = activeSpace();
     if (space === this.space) return;
     this.space = space;
@@ -48,6 +50,18 @@ export default class PanelDoc {
     });
   }
 
+  popOut() {
+    const visit = this.doc.visit;
+    if (!visit?.file) return;
+    if (visit.img) {
+      openPopout({ key: "viewer-diagram",
+        props: { diagram: { image: visit.img.path, w: visit.img.w, h: visit.img.h, title: basename(visit.file), path: visit.file } } });
+      return;
+    }
+    openPopout({ key: "viewer-doc",
+      props: { docWindow: true, file: visit.file, on: visit.on ?? null, mode: visit.mode ?? null } });
+  }
+
   header(visit, t, mark) {
     const file = visit && basename(visit.file);
     return {
@@ -55,12 +69,15 @@ export default class PanelDoc {
       leading: [button("panel-back", { icon: "chevron-left", tip: "Back to Files" }, cx => this.doc.guardNav(() => this.backToFiles(), cx), t)],
       title: div().min_w(0).flex_initial().truncate().font_medium().text_color(t.foreground)
         .when(Boolean(file), el => el.tooltip(file)).child(mark + (file ?? "Files")),
-      trailing: file ? [openAsTabButton(cx => openAsTab(this.doc, () => this.backToFiles(), cx), t)] : [],
+      trailing: !file ? [] : [
+        popoutButton("panel-popout", "Pop out", () => this.popOut(), t),
+        openAsTabButton(cx => openAsTab(this.doc, () => this.backToFiles(), cx), t),
+      ],
     };
   }
 
   render(cx) {
-    this.syncSpace(cx);
+    this.syncSpace();
     const nav = globalThis[mailbox];
     if (nav) {
       delete globalThis[mailbox];

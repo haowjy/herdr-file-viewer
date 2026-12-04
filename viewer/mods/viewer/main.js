@@ -4,8 +4,9 @@
 // - empty:   a doc tab with no file yet ({dir, on, empty: true}): the folder's list and a
 //            blank body, no README opened; dir: null falls back to that machine's home.
 //            The + menu's Doc… makes one directly;
-// - panel:   the Files-panel viewer (`{panel: true}`): compact header, no folder list;
-// - notes:   the per-space sidebar scratchpad (`{notes: true}`);
+// - panel:    the Files-panel viewer (`{panel: true}`): compact header, no folder list;
+// - docWindow: a file popped out of the Files panel into a floating window;
+// - notes:    the per-space scratchpad (`{notes: true}` in the sidebar, or with `overlay` in a floating window);
 // - menu:    the Files panel's right-click menu ({path, on, dir});
 // - diagram: a window to zoom and pan one Mermaid diagram ({image, w, h, title});
 // - open:    no view: open {path, on} as a click would, then close (HTML pages and PDFs);
@@ -15,8 +16,9 @@
 import { View, div } from "gpui-kit";
 import { props, closeOverlay, theme } from "herdr";
 import DocTab from "./doc-tab.js";
+import DocWindow from "./doc-window.js";
 import PanelDoc from "./panel-doc.js";
-import Notes from "./notes.js";
+import Notes, { NotesWindow } from "./notes.js";
 import Picker from "./picker.js";
 import Diagram from "./diagram.js";
 import Menu from "./menu.js";
@@ -34,7 +36,9 @@ export default class Doc extends View {
       });
       return;
     }
-    const Mode = p.notes ? Notes : p.panel ? PanelDoc : p.file || p.dir || p.empty ? DocTab : p.menu ? Menu : p.diagram ? Diagram : Picker;
+    const Mode = p.notes ? (p.overlay ? NotesWindow : Notes)
+      : p.docWindow ? DocWindow : p.panel ? PanelDoc
+      : p.file || p.dir || p.empty ? DocTab : p.menu ? Menu : p.diagram ? Diagram : Picker;
     // Herdr only calls close on the root; a retained child would hide its close method.
     this.view = new Mode();
     this.view.init(p, cx);

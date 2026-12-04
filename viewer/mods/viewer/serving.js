@@ -11,7 +11,7 @@ import { button, dot } from "./ui.js";
 /** The person's action: serve that machine's pages, then open the page that asked, if any. */
 export function servePages(on, page, cx) {
   cx.spawn(async () => {
-    try { await serve(on); if (page) await openPage(page, on); }
+    try { const local = await serve(on); if (page) await openPage(page, on, local); }
     catch (e) { notify({ title: "Could not serve pages", body: String(e.message ?? e), level: "error" }); }
   });
 }

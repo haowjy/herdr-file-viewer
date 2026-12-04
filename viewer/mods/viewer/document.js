@@ -2,9 +2,10 @@
 // read-only highlighted code. No paths, folders or machines here: the caller reads the file.
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, Editor, EditorState, ScrollHandle } from "gpui-base";
-import { theme, settings, openOverlay, shared, setShared } from "herdr";
+import { theme, settings, shared, setShared } from "herdr";
 import { diagram, findCli } from "./mermaid.js";
 import { button } from "./ui.js";
+import { clipboardShortcuts, copySelection } from "./shortcuts.js";
 
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", mjs: "js", cjs: "js", jsx: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html", diff: "diff", patch: "diff" };
 const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([\w-]*)/;
@@ -304,7 +305,7 @@ export function releaseParts(parts) {
  *  `scroll` (a ScrollHandle) reads the position; `sizes` collects each part's height so
  *  viewer.js can work out which section is on screen and remember it. */
 const PART_GAP = 14;
-const PART_PADDING = 24;
+export const PART_PADDING = 24;
 
 function estimateHeight(s, width = 800) {
   if (s.yaml !== undefined) {
@@ -614,29 +615,28 @@ export class PreviewLayout {
   }
 }
 
-export function renderParts(layout, { link, openContext, title, choose, onToggleYaml, onBodySize }, t) {
+export function renderParts(layout, { link, openContext, openImage, choose, onToggleYaml, onBodySize, onSelect }, t) {
   const parts = layout.parts;
   const first = parts.find(s => s.ask);
   const part = (s, i) => s.yaml !== undefined && s.editor
-    ? v_flex().id(`yaml-${i}`).flex_none().w_full().min_w(0).rounded(6).border_1().border_color(t.border).overflow_hidden()
+    ? clipboardShortcuts(v_flex().id(`yaml-${i}`).flex_none().w_full().min_w(0).rounded(6).border_1().border_color(t.border).overflow_hidden()
       .child(Editor.new(s.editor).w_full().h((s.collapsed ? YAML_COLLAPSE : s.yamlLines) * YAML_LINE_HEIGHT + 2))
       .when(s.yamlLines > YAML_COLLAPSE, el => el.child(
         h_flex().id(`yaml-toggle-${i}`).h(26).px(10).items_center().border_t(1).border_color(t.border)
           .text_size(11.5).text_color(t.muted).hover(st => st.bg(t.hover).text_color(t.foreground)).cursor_pointer()
           .on_click((_e, cx) => onToggleYaml(s, cx))
-          .child(s.collapsed ? `Show all (${s.yamlLines} lines)` : "Show less")))
+          .child(s.collapsed ? `Show all (${s.yamlLines} lines)` : "Show less"))),
+      { copy: cx => copySelection(s.editor, cx), paste: () => {} })
     : s.md !== undefined
-    ? TextView.markdown(`md-${i}`, s.md).selectable(true).on_link_click(link)
+    ? TextView.markdown(`md-${i}`, s.md).selectable(true).on_link_click(link).on_selection_change(sel => onSelect?.(s, sel))
     : s.image
       ? div().id(`pic-${i}`).flex_none().max_w_full().p(8).rounded(8).cursor_pointer().hover(st => st.bg(t.hover))
         .tooltip(s.img ? "Open to zoom and pan · right-click for more" : "Open to zoom and pan")
         .when(Boolean(s.img), el => el.on_mouse_down("right", (_e, cx) => openContext(s.img.src, cx)))
         // Inline images and diagrams both zoom in place of a navigation: the doc stays put.
-        .on_click(() => openOverlay({ kind: "window", key: "viewer-diagram", width: 0.8, height: 0.8, mod: "viewer",
-          props: { diagram: { image: s.image.zoom ?? s.image.path, w: s.image.w, h: s.image.h,
-            title: s.img ? `Image in ${title}` : `Diagram in ${title}` } } }))
+        .on_click((_e, cx) => openImage(s, cx))
         .child(image(s.image.path).max_w_full().w(Math.min(s.image.w, 780)).h(Math.min(s.image.w, 780) * s.image.h / s.image.w))
-      : s.source ? TextView.markdown(`md-${i}`, "```mermaid\n" + s.mermaid + "\n```").selectable(true)
+      : s.source ? TextView.markdown(`md-${i}`, "```mermaid\n" + s.mermaid + "\n```").selectable(true).on_selection_change(sel => onSelect?.(s, sel))
       : s === first ? v_flex().id(`mmd-${i}`).p(12).gap(10).rounded(6).bg(t.raised).text_size(13)
         .child(TextView.markdown(`ask-${i}`, ASK).on_link_click(link))
         .child(h_flex().gap(6)

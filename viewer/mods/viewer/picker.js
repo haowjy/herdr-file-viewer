@@ -1,11 +1,12 @@
 // The open popup: docs, pages and localhost URLs the focused terminal printed, newest first.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { focused, panes, spaces, hc, exec, theme, checking, closeOverlay, setShared, terminalRows } from "herdr";
+import { focused, panes, spaces, hc, exec, theme, checking, closeOverlay, setShared, terminalRows, window } from "herdr";
 import { PAGE, basename, dirname, normalize, expand, homeOf, where } from "./paths.js";
 import { openAny, openDoc, OPEN_HERE } from "./pages.js";
 import { runningRows } from "./serving.js";
 import { iconFor } from "./ui.js";
+import { bindShortcuts, inputClipboard } from "./shortcuts.js";
 
 const PATH = /(?:~|\.{0,2})?\/?[\w@.+~-]+(?:\/[\w@.+-]+)*\.(?:md|mdx|markdown|html?)(?![\w/])/gi;
 const URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?![:\w<])[^\s)"'<>\]]*/gi; // not "localhost:<port>"
@@ -395,6 +396,7 @@ export default class Picker {
     this.at = 0; this.filter = ""; this.results = []; this.queryId = 0;
     this.status = terminal ? "Reading the terminal…" : "Search project docs, or type a path";
     this.input = InputState.new({ placeholder: "Search docs, or type a path (~/…)" });
+    bindShortcuts(cx);
     this.input.on("change", (_e, cx) => this.refresh(cx));
     this.input.on("submit", (_e, cx) => this.choose(this.results[this.at], "enter", cx));
     this.input.focus();
@@ -577,15 +579,15 @@ export default class Picker {
         else return;
         cx.stop_propagation(); cx.notify();
       })
-      .child(h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
+      .child(inputClipboard(h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
         .child(svg("mods/viewer/icons/search.svg").size(15).text_color(t.dim))
-        .child(Input.new(this.input).flex_1().h_full()))
+        .child(Input.new(this.input).flex_1().h_full()), this.input))
       .child(v_flex().id("viewer-pick-list").h(Math.min(380 - live.length * 34, Math.max(1, rows.length) * 34 + 4)).flex_none().overflow_y_scrollbar().children(rows.map((r, i) => this.row(r, i, t)))
         .when(!rows.length, el => el.child(div().p(10).text_color(t.dim)
           .child(this.status))))
       .when(live.length > 0, el => el.child(v_flex().flex_none().pt(6).border_t(1).border_color(t.border).children(live)))
       .child(div().text_size(11).text_color(t.dim).child(this.opening ? `Opening ${basename(this.opening)}…`
         : rows.length && this.filter.trim() && this.status ? this.status
-        : "Search project docs · Enter opens a file / enters a folder · ⌘Enter opens a new tab · double-click a folder to open it"));
+        : `Search project docs · Enter opens a file / enters a folder · ${window()?.platform === "macos" ? "⌘Enter" : "Ctrl+Enter"} opens a new tab · double-click a folder to open it`));
   }
 }

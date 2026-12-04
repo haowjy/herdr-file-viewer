@@ -1,5 +1,5 @@
-// The Files panel's right-click menu: props.menu = { path, on, dir }.
-// Always 3 rows: viewer-files sizes the popup by that (popups need a height).
+// Context menus: consistent Copy -> Open -> Manage order, with Copy path always first.
+// File/folder/image popups are 3 rows (viewer-files sizes its popup up front); note popups are 4.
 import { svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, closeOverlay, openOverlay, appHome } from "herdr";
@@ -12,18 +12,28 @@ import { copyImage } from "./clipboard.js";
 let noteMenu;
 let nextMenu = 0;
 
-export function openNoteMenu(choose) {
+export function openNoteMenu(path, choose) {
   const id = ++nextMenu;
-  noteMenu = { id, choose };
-  openOverlay({ kind: "popup", at: "pointer", width: 170, height: 2 * 30 + 8,
+  noteMenu = { id, path, choose };
+  openOverlay({ kind: "popup", at: "pointer", width: 200, height: 4 * 30 + 8,
     mod: "viewer", props: { menu: { note: id } } });
 }
 
 export default class Menu {
   init(p) { this.p = p; }
 
-  items() {
-    const menu = this.p.menu, image = menu.image;
+  items(note) {
+    const menu = this.p.menu;
+    if (menu.note) {
+      const path = note?.path;
+      return [
+        { icon: "copy", label: "Copy path", run: cx => path && copyPath(cx, path) },
+        { icon: "file-text", label: "Open in new tab", note: "tab" },
+        { icon: "pencil", label: "Rename", note: "rename" },
+        { icon: "trash", label: "Delete", note: "trash" },
+      ];
+    }
+    const image = menu.image;
     // The viewer sends the image payload nested under `image`; fall back to the flat shape used by files.
     const path = image ? image.path : menu.path;
     const on = image ? image.on : menu.on;
@@ -31,21 +41,24 @@ export default class Menu {
     const copy = { icon: "copy", label: "Copy path", run: cx => copyPath(cx, path) };
     // Three rows, like the file menu: the popup's height is fixed when it opens.
     if (image) return image.url
-      ? [{ icon: "copy", label: "Copy image", run: async () => {
+      ? [{ icon: "copy", label: "Copy image URL", run: cx => copyPath(cx, path) },
+        { icon: "copy", label: "Copy image", run: async () => {
           const pic = await imageUrl(path);
           await copyImage(`${appHome()}/${pic.path}`, null);
         } },
-        { icon: "copy", label: "Copy image URL", run: cx => copyPath(cx, path) },
         { icon: "globe", label: "Open in browser", run: () => openUrl(path, on) }]
-      : [{ icon: "copy", label: "Copy image", run: () => copyImage(path, on) },
-        copy,
-        { icon: "split-right", label: "Open in new tab", run: () => openDoc(path, on, "tab") }];
-    if (dir) return [{ icon: "split-right", label: "Open in this tab", run: () => openDoc(path, on, "split", true) },
-      { icon: "folder", label: "Open in new tab", run: () => openDoc(path, on, "tab", true) }, copy];
-    if (PAGE.test(path)) return [{ icon: "globe", label: "Open in browser", run: () => openAny(path, on) },
-      { icon: "file-text", label: "Show source", run: () => openDoc(path, on) }, copy];
-    return [{ icon: "split-right", label: "Open in this tab", run: () => openDoc(path, on, "split") },
-      { icon: "file-text", label: "Open in new tab", run: () => openDoc(path, on, "tab") }, copy];
+      : [copy,
+        { icon: "copy", label: "Copy image", run: () => copyImage(path, on) },
+        { icon: "image", label: "Open in new tab", run: () => openDoc(path, on, "tab") }];
+    if (dir) return [copy,
+      { icon: "split-right", label: "Open in this tab", run: () => openDoc(path, on, "split", true) },
+      { icon: "folder", label: "Open in new tab", run: () => openDoc(path, on, "tab", true) }];
+    if (PAGE.test(path)) return [copy,
+      { icon: "globe", label: "Open in browser", run: () => openAny(path, on) },
+      { icon: "file-text", label: "Show source", run: () => openDoc(path, on) }];
+    return [copy,
+      { icon: "split-right", label: "Open in this tab", run: () => openDoc(path, on, "split") },
+      { icon: "file-text", label: "Open in new tab", run: () => openDoc(path, on, "tab") }];
   }
 
   close() {
@@ -54,14 +67,14 @@ export default class Menu {
 
   render() {
     const t = theme(), note = noteMenu?.id === this.p.menu.note ? noteMenu : null;
-    const items = this.p.menu.note ? [{ label: "Rename" }, { label: "Delete" }] : this.items();
+    const items = this.items(note);
     return v_flex().id("viewer-menu").w_full().h(items.length * 30 + 8).p(4).bg(t.popover).text_size(13)
       .children(items.map((it, i) => h_flex().id(`menu-${i}`).h(30).px(8).gap(9).items_center().rounded(6).cursor_pointer()
         .hover(s => s.bg(t.hover))
         .on_click((_e, cx) => {
-          if (this.p.menu.note) {
+          if (it.note) {
             closeOverlay(this.p.overlay);
-            note?.choose(i);
+            note?.choose(it.note);
           } else {
             const done = it.run(cx);
             cx.spawn(async () => { await done; closeOverlay(this.p.overlay); });

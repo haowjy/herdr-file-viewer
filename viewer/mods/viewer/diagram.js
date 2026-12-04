@@ -3,13 +3,14 @@
 // bigger in its place (same key).
 // props: { diagram: { image (the 4x copy), w, h (the diagram's own size), title }, overlay }.
 import { div, image } from "gpui-kit";
-import { button } from "./ui.js";
+import { button, copyPath } from "./ui.js";
+import { popoutButtons, popoutEscape, POPOUT_HEADER } from "./popout.js";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, closeOverlay, openOverlay } from "herdr";
+import { theme, closeOverlay } from "herdr";
 
 export default class Diagram {
   init(p = {}, cx) {
-    this.d = p.diagram; this.overlay = p.overlay;
+    this.d = p.diagram; this.overlay = p.overlay; this.big = Boolean(p.big);
     this.scale = null; // null: fit, until the person zooms
     this.x = 0; this.y = 0;
     this.size = null;
@@ -44,23 +45,18 @@ export default class Diagram {
     const t = theme(), { w, h } = this.d;
     if (this.size && this.scale === null) this.center(this.fit());
     const scale = this.scale ?? this.fit();
-    return v_flex().id("diagram").size_full().bg(t.background).text_color(t.foreground)
-      .track_focus(this.focus)
-      .on_key_down((e, cx) => {
-        if (e.key !== "escape") return;
-        cx.stop_propagation();
-        closeOverlay(this.overlay);
-      })
-      .child(h_flex().h(36).flex_none().px(10).gap(4).items_center().border_b(1).border_color(t.border)
+    return popoutEscape(v_flex().id("diagram").size_full().bg(t.background).text_color(t.foreground)
+      .track_focus(this.focus), () => closeOverlay(this.overlay))
+      .child(h_flex().h(POPOUT_HEADER).flex_none().px(10).gap(4).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().child(this.d.title ?? "Diagram"))
         .child(button("dg-out", { label: "−", tip: "Zoom out" }, cx => this.zoom(1 / 1.25, null, cx), t))
         .child(div().w(44).text_center().text_size(12).text_color(t.dim).child(`${Math.round(scale * 100)}%`))
         .child(button("dg-in", { label: "+", tip: "Zoom in" }, cx => this.zoom(1.25, null, cx), t))
         .child(button("dg-fit", { label: "Fit", tip: "Fit to window" }, cx => { this.scale = null; cx.notify(); }, t))
-        .child(button("dg-size", { label: this.d.big ? "Shrink" : "Expand", tip: this.d.big ? "Back to its size" : "Fill the Herdr window" },
-          () => openOverlay({ kind: "window", key: "viewer-diagram", mod: "viewer", ...(this.d.big ? { width: 0.8, height: 0.8 } : { width: 0.98, height: 0.96, at: { x: 12, y: 12 } }),
-            props: { diagram: { ...this.d, big: !this.d.big } } }), t))
-        .child(button("dg-close", { label: "×", tip: "Close" }, () => closeOverlay(this.overlay), t)))
+        .when(Boolean(this.d.path), el => el.child(button("dg-copy", {
+          icon: "copy", tip: this.d.url ? "Copy image URL" : "Copy path",
+        }, cx => copyPath(cx, this.d.path), t)))
+        .children(popoutButtons({ key: "viewer-diagram", props: { diagram: this.d }, overlay: this.overlay, big: this.big }, t)))
       .child(div().id("dg-canvas").flex_1().min_h(0).relative().overflow_hidden().bg(t.chrome)
         .map(el => this.drag ? el.cursor_grabbing() : el.cursor_grab())
         .on_size_change((size, cx) => { this.size = size; cx.notify(); })

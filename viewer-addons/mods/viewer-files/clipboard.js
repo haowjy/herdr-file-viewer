@@ -1,6 +1,6 @@
 import { appHome, closeOverlay, exec, notify } from "herdr";
 
-export const pasteKey = e => !e.is_held && (e.keystroke === "ctrl-v" || e.keystroke === "cmd-v");
+export const pasteKey = e => !e.is_held && (e.keystroke === "ctrl-v" || e.keystroke === "cmd-v" || e.keystroke === "ctrl-shift-v");
 
 export async function pasteInto(dir, on, files = false) {
   if (!dir) {

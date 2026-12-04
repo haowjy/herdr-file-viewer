@@ -7,10 +7,11 @@ import { openUrl, openExternal, openPage } from "./pages.js";
 import { imageFor, drawImages, forgetImages } from "./image.js";
 import { button } from "./ui.js";
 import { segments, drawDiagrams, code, prepareYaml, toggleYaml, releaseParts, renderParts,
-  PreviewLayout, table, online, rememberOnline } from "./document.js";
+  PreviewLayout, PART_PADDING, table, online, rememberOnline } from "./document.js";
 import { SavedFile } from "./edit-buffer.js";
-import { bindShortcuts, editorShortcuts } from "./shortcuts.js";
+import { bindShortcuts, clipboardShortcuts, copySelection, editorShortcuts } from "./shortcuts.js";
 import { pasteImage } from "./clipboard.js";
+import { openPopout } from "./popout.js";
 import { pageBanner } from "./serving.js";
 
 const READ_ONLY_PASTE = "ViewerReadOnlyPaste";
@@ -29,6 +30,14 @@ function lineOffset(text, line) {
     i = nl + 1; n--;
   }
   return i;
+}
+
+async function resolveInline(src, file, on) {
+  if (/^https?:\/\//i.test(src)) return { path: src, on: null, url: true };
+  let target = src;
+  try { target = decodeURIComponent(src); } catch { /* keep */ }
+  const from = target === "~" || target.startsWith("~/") ? await expand(target, on) : target;
+  return { path: normalize(from.startsWith("/") ? from : `${dirname(file)}/${from}`), on, url: false };
 }
 
 function createSignal() {
@@ -77,7 +86,6 @@ export default class Viewer {
     this.focus = cx.focus_handle();
     bindShortcuts(cx);
     cx.timer.every(300, cx => {
-      if (this.suspended) return;
       this.host.localWatch?.(cx);
       const visit = this.visit;
       visit?.watch?.pulse(cx);
@@ -91,7 +99,7 @@ export default class Viewer {
   }
 
   visible() {
-    if (this.suspended || !window()?.visible) return false;
+    if (!window()?.visible) return false;
     return this.host.visible?.() ?? this.host.remoteVisible?.() ?? this.host.current?.() ?? true;
   }
 
@@ -137,7 +145,7 @@ export default class Viewer {
     return false;
   }
 
-  show(file, cx, { on = null, line, focus = false, allowMissing, prepareWrite, changed } = {}) {
+  show(file, cx, { on = null, line, mode = null, focus = false, allowMissing, prepareWrite, changed } = {}) {
     const current = this.visit, target = validLine(line);
     if (current?.file === file && current.on === on && !current.error && !current.edit?.readError) {
       if (target && current.edit) {
@@ -150,13 +158,15 @@ export default class Viewer {
     this.guardNav(cx => {
       this.clearFile();
       const section = sections().find(([key]) => key === sectionKey(file, on))?.[1] ?? 0;
+      const defaultMode = this.host.autosave || target || !previewable(file) ? "edit" : "preview";
       const visit = this.visit = {
         get file() { return this.edit?.path ?? file; },
         on, layout: new PreviewLayout({ inset: this.host.inset ?? 28, section }),
-        mode: this.host.autosave || target || !previewable(file) ? "edit" : "preview",
+        mode: mode === "preview" && previewable(file) ? "preview" : mode === "edit" ? "edit" : defaultMode,
         cursor: target ? text => lineOffset(text, target) : null, focus, prepareWrite,
       };
       if (!PDF.test(file) && !IMG.test(file)) visit.edit = SavedFile.acquire(file, visit, { on, allowMissing, prepareWrite });
+      if (focus && visit.mode !== "edit") this.focus.focus();
       this.nextPoll = 0;
       this.reload(cx);
       this.watch(visit);
@@ -164,23 +174,8 @@ export default class Viewer {
     }, cx);
   }
 
-  suspend(suspended) {
-    if (suspended === Boolean(this.suspended)) return;
-    this.suspended = suspended;
-    const visit = this.visit;
-    if (!visit) return;
-    if (suspended) {
-      visit.watch?.cancel();
-      visit.watch = null;
-      this.remember(visit);
-    } else {
-      this.watch(visit);
-      this.reload(this.cx);
-    }
-  }
-
   watch(visit) {
-    if (visit.on || this.suspended) return;
+    if (visit.on) return;
     const dir = dirname(visit.file);
     visit.watch = watchChildren(dir, (paths, cx) => {
       if (this.visit !== visit) return;
@@ -205,7 +200,7 @@ export default class Viewer {
   async poll(cx) {
     const visit = this.visit, folder = this.host.remoteFolder?.();
     const on = visit?.on ?? folder?.on, win = on ? window() : null;
-    if (!win?.visible || this.suspended || !this.host.remoteVisible()) {
+    if (!win?.visible || !this.host.remoteVisible()) {
       this.nextPoll = 0;
       return;
     }
@@ -304,11 +299,24 @@ export default class Viewer {
     if (visit.focus) { visit.focus = false; editor.focus(); }
   }
 
+  pasteMarkdownImage(visit, editor, cx) {
+    cx.spawn(async cx => {
+      const current = () => this.visit === visit && visit.editor === editor && visit.edit.loaded && (this.host.current?.() ?? true);
+      if (!current()) return;
+      try {
+        await visit.prepareWrite?.();
+        if (current()) await pasteImage(editor, dirname(visit.file), current);
+      } catch (e) { notify({ title: "Couldn't paste", body: String(e), level: "error" }); }
+      cx.notify();
+    });
+  }
+
   // Preview (Markdown / CSV / Mermaid) or Edit (highlighted source).
   async paint(visit, cx) {
     const { file, on, edit } = visit;
     edit.syncEditors();
     const text = edit.value;
+    visit.selection = null;
     visit.drawSignal?.abort();
     visit.drawSignal = null;
     releaseParts(visit.parts); visit.parts = null;
@@ -316,7 +324,7 @@ export default class Viewer {
     this.detachEditor(visit);
     if (visit.mode === "edit") {
       const md = DOC.test(file);
-      const editor = visit.editor = code(file, text, { readonly: Boolean(on), soft_wrap: md, line_numbers: !md, folding: !md });
+      const editor = visit.editor = code(file, text, { readonly: Boolean(on), soft_wrap: md, folding: !md });
       edit.attachEditor(editor);
       const changed = cx => { if (this.visit === visit) this.sync(visit, cx); };
       editor.on("change", (_e, cx) => {
@@ -336,15 +344,7 @@ export default class Viewer {
         }
         editor.on("paste_other", readOnly);
       } else if (md) {
-        editor.on("paste_other", (_e, cx) => cx.spawn(async cx => {
-          const current = () => this.visit === visit && visit.editor === editor && visit.edit.loaded && (this.host.current?.() ?? true);
-          if (!current()) return;
-          try {
-            await visit.prepareWrite?.();
-            if (current()) await pasteImage(editor, dirname(visit.file), current);
-          } catch (e) { notify({ title: "Couldn't paste", body: String(e), level: "error" }); }
-          cx.notify();
-        }));
+        editor.on("paste_other", (_e, cx) => this.pasteMarkdownImage(visit, editor, cx));
       }
       this.position(visit);
       cx.notify();
@@ -449,20 +449,22 @@ export default class Viewer {
   // An inline image's src is relative to the doc. Resolve it before offering copy/open actions.
   inlineContext(src, cx) {
     cx.stop_propagation();
-    const isUrl = /^https?:\/\//i.test(src);
-    let target = src;
-    if (!isUrl) try { target = decodeURIComponent(src); } catch { /* keep */ }
-    if (isUrl) {
-      openOverlay({ kind: "popup", at: "pointer", width: 230, height: 3 * 30 + 8, mod: "viewer",
-        props: { menu: { image: { path: target, on: null, url: true } } } });
-      return;
-    }
     const { file, on } = this.visit;
-    cx.spawn(async cx => {
-      const from = target === "~" || target.startsWith("~/") ? await expand(target, on) : target;
-      const path = normalize(from.startsWith("/") ? from : `${dirname(file)}/${from}`);
+    cx.spawn(async () => {
+      const image = await resolveInline(src, file, on);
       openOverlay({ kind: "popup", at: "pointer", width: 230, height: 3 * 30 + 8, mod: "viewer",
-        props: { menu: { image: { path, on } } } });
+        props: { menu: { image } } });
+    });
+  }
+
+  openInlineImage(part, cx) {
+    const { file, on } = this.visit, title = basename(file);
+    const base = { image: part.image.zoom ?? part.image.path, w: part.image.w, h: part.image.h,
+      title: part.img ? `Image in ${title}` : `Diagram in ${title}` };
+    if (!part.img) { openPopout({ key: "viewer-diagram", props: { diagram: base } }); return; }
+    cx.spawn(async () => {
+      const { path, url } = await resolveInline(part.img.src, file, on);
+      openPopout({ key: "viewer-diagram", props: { diagram: { ...base, path, url } } });
     });
   }
 
@@ -504,11 +506,9 @@ export default class Viewer {
       ?? (pendingNav ? "Unsaved changes" : null);
     if (!message) return null;
     const label = div().min_w(0).truncate().text_color(t.foreground).tooltip(message).child(message);
-    const row = h_flex().gap(4).items_center().min_w(0);
-    if (!this.host.stackBanner) row.h(36).child(label.flex_1());
+    const row = h_flex().h(36).gap(4).items_center().min_w(0).child(label.flex_1());
     if (!edit?.writing) this.bannerActions(visit, row, t);
-    const bar = this.host.stackBanner ? v_flex().py(6).gap(4).child(label).child(row.flex_wrap()) : row;
-    return bar.id("viewer-banner").flex_none().px(8).bg(t.raised).border_b(1).border_color(t.border).text_size(12);
+    return row.id("viewer-banner").flex_none().px(8).bg(t.raised).border_b(1).border_color(t.border).text_size(12);
   }
 
   bannerActions(visit, row, t) {
@@ -551,34 +551,46 @@ export default class Viewer {
       const { path, w, h } = visit.img;
       const iw = Math.min(w, 780), ih = Math.max(1, Math.round(iw * h / w));
       return div().id("viewer-image").size_full().min_h(0).min_w(0).overflow_y_scrollbar().flex().items_center().justify_center()
-        .cursor_pointer().tooltip("Click to zoom and pan")
-        .on_mouse_down("right", (_e, cx) => this.imageContext(visit.file, cx))
-        // on_click is delivered on div/flex, not on image() itself.
-        .on_click(() => openOverlay({ kind: "window", key: "viewer-diagram", width: 0.8, height: 0.8, mod: "viewer",
-          props: { diagram: { image: path, w, h, title: basename(visit.file) } } }))
-        .child(image(path).max_w_full().w(iw).h(ih).rounded(4));
+        .child(div().id("viewer-image-pic").p(8).rounded(8).cursor_pointer().hover(st => st.bg(t.hover))
+          .tooltip("Click to zoom and pan · right-click for more")
+          .on_mouse_down("right", (_e, cx) => this.imageContext(visit.file, cx))
+          // on_click is delivered on div/flex, not on image() itself.
+          .on_click(() => openPopout({ key: "viewer-diagram",
+            props: { diagram: { image: path, w, h, title: basename(visit.file), path: visit.file } } }))
+          .child(image(path).max_w_full().w(iw).h(ih).rounded(4)));
     }
     if (editor) {
       const banner = PAGE.test(visit.file) && visit.on ? pageBanner(visit.on, visit.file, t) : null;
       const md = DOC.test(visit.file);
-      // Editor adds six pixels to the left of its first character.
-      const editorEl = md
-        ? div().id("viewer-markdown-edit").relative().flex_1().min_h(0).px(inset - 6).pt(12)
-          .when(Boolean(visit.on), el => el.key_context(READ_ONLY_PASTE).on_action(READ_ONLY_PASTE, (_e, cx) => {
-            cx.stop_propagation();
-            readOnly();
-          }))
-          .child(Editor.new(editor).size_full())
-        : Editor.new(editor).flex_1().min_h(0);
-      return wrap(v_flex().size_full().min_h(0).when(Boolean(banner), el => el.child(banner)).child(editorEl));
+      const editorEl = div().id("viewer-editor").relative().flex_1().min_h(0).px(inset).pt(PART_PADDING)
+        .when(md && Boolean(visit.on), el => el.key_context(READ_ONLY_PASTE).on_action(READ_ONLY_PASTE, (_e, cx) => {
+          cx.stop_propagation();
+          readOnly();
+        }))
+        .child(Editor.new(editor).size_full());
+      return wrap(clipboardShortcuts(
+        v_flex().size_full().min_h(0).when(Boolean(banner), el => el.child(banner)).child(editorEl),
+        {
+          copy: cx => copySelection(editor, cx),
+          paste: cx => {
+            if (visit.on) { if (md) readOnly(); return; }
+            const text = cx.read_from_clipboard();
+            if (text) editor.replace(text);
+            else if (md) this.pasteMarkdownImage(visit, editor, cx);
+          },
+        }));
     }
     if (!visit.parts) return note("Loading…");
     return wrap(renderParts(visit.layout, {
       link: (url, cx) => this.link(url, cx),
       openContext: (src, cx) => this.inlineContext(src, cx),
-      title: basename(visit.file),
+      openImage: (part, cx) => this.openInlineImage(part, cx),
       onBodySize: (width, height, cx) => { if (visit.layout.remeasure(width, height)) cx.notify(); },
       onToggleYaml: (part, cx) => { toggleYaml(part); visit.layout.invalidate(part); cx.notify(); },
+      onSelect: (part, sel) => {
+        if (sel?.text) visit.selection = { part, text: sel.text };
+        else if (visit.selection?.part === part) visit.selection = null;
+      },
       choose: (yes, always, cx) => { if (always) rememberOnline(); this.online = yes; cx.spawn(cx => this.draw(visit, cx)); },
     }, t));
   }
@@ -587,12 +599,16 @@ export default class Viewer {
     const t = theme(), visit = this.visit;
     if (visit?.parts) visit.layout.applyReveal();
     const surface = v_flex().id("viewer").size_full().min_h(0)
-      .bg(this.host.background?.(t) ?? t.background).text_color(t.foreground).text_size(13).track_focus(this.focus)
+      .bg(t.background).text_color(t.foreground).text_size(13).track_focus(this.focus)
       .on_mouse_down("left", () => this.host.interacted?.())
       .on_mouse_down("right", () => this.host.interacted?.());
-    return editorShortcuts(surface, cx => this.save(cx), cx => this.toggleMode(cx))
+    return editorShortcuts(surface, cx => this.save(cx), cx => this.toggleMode(cx), cx => {
+      if (visit?.mode === "preview" && visit.selection?.text) cx.write_to_clipboard(visit.selection.text);
+    })
       .child(this.header(t))
-      .child(around(v_flex().flex_1().min_w(0).h_full().child(this.body(t)), t));
+      .child(around(v_flex().flex_1().min_w(0).h_full()
+        .when(Boolean(this.host.popout), el => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
+        .child(this.body(t)), t));
   }
 }
 

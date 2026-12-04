@@ -3,6 +3,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, Input } from "gpui-base";
 import { notify } from "herdr";
 import { DOC, PAGE, IMG, PDF, tilde } from "./paths.js";
+import { inputClipboard } from "./shortcuts.js";
 
 /** Which icon in icons/ a path (or URL) gets. */
 export const iconFor = (path, dir) => dir ? "folder" : /^https?:/i.test(path) || PAGE.test(path) ? "globe" : DOC.test(path) || PDF.test(path) ? "file-text" : IMG.test(path) ? "image" : "file";
@@ -29,9 +30,11 @@ export function copyPath(cx, path) {
 }
 
 export function searchField(state, t) {
-  return h_flex().flex_1().min_w(0).h_full().px(8).gap(6).items_center().rounded(7).border_1().border_color(t.input).bg(t.background)
-    .child(svg("mods/viewer/icons/search.svg").size(13).flex_none().text_color(t.dim))
-    .child(Input.new(state).flex_1().h_full().text_size(12));
+  return inputClipboard(
+    h_flex().flex_1().min_w(0).h_full().px(8).gap(6).items_center().rounded(7).border_1().border_color(t.input).bg(t.background)
+      .child(svg("mods/viewer/icons/search.svg").size(13).flex_none().text_color(t.dim))
+      .child(Input.new(state).flex_1().h_full().text_size(12)),
+    state);
 }
 
 /** A folder as clickable segments, `~`-folded, the last `keep` shown (the rest behind "…").
