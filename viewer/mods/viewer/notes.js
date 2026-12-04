@@ -9,7 +9,7 @@ import { closeDormantDocs, showingDocs } from "./doc-tab.js";
 import { SavedFile } from "./edit-buffer.js";
 import { openNoteMenu } from "./menu.js";
 import { openAsTab, openAsTabButton } from "./move-to-tab.js";
-import { openPopout, popoutButton, popoutButtons, popoutEscape, POPOUT_HEADER } from "./popout.js";
+import { openPopout, popoutButton, popoutButtons, popoutEscape, popoutFrame, popoutSize, POPOUT_HEADER } from "./popout.js";
 import { inputClipboard } from "./shortcuts.js";
 import Viewer from "./viewer.js";
 
@@ -441,6 +441,8 @@ export class NotesWindow extends NotesList {
   init(p, cx) {
     this.overlay = p.overlay;
     this.big = Boolean(p.big);
+    this.key = "viewer-notes";
+    this.frame = popoutSize(this.key);
     this.initial = { file: p.file ?? null, mode: p.mode ?? null, list: Boolean(p.list) };
     if (!checking()) setShared(NOTES_POPOUT, this.overlay);
     this.initList(cx);
@@ -607,9 +609,9 @@ export class NotesWindow extends NotesList {
         h_flex().absolute().left(36).right(8).top(6).h(24).bg(t.background)
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .child(this.inlineAction(state, t))));
-    return popoutEscape(view, cx => {
+    return popoutFrame(popoutEscape(view, cx => {
       if (state?.inline) { state.inline = null; cx.notify(); return; }
       closeOverlay(this.overlay);
-    });
+    }), this);
   }
 }

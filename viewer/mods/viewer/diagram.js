@@ -4,13 +4,15 @@
 // props: { diagram: { image (the 4x copy), w, h (the diagram's own size), title }, overlay }.
 import { div, image } from "gpui-kit";
 import { button, copyPath } from "./ui.js";
-import { popoutButtons, popoutEscape, POPOUT_HEADER } from "./popout.js";
+import { popoutButtons, popoutEscape, popoutFrame, popoutSize, POPOUT_HEADER } from "./popout.js";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, closeOverlay } from "herdr";
 
 export default class Diagram {
   init(p = {}, cx) {
     this.d = p.diagram; this.overlay = p.overlay; this.big = Boolean(p.big);
+    this.key = "viewer-diagram";
+    this.frame = popoutSize(this.key);
     this.scale = null; // null: fit, until the person zooms
     this.x = 0; this.y = 0;
     this.size = null;
@@ -45,7 +47,7 @@ export default class Diagram {
     const t = theme(), { w, h } = this.d;
     if (this.size && this.scale === null) this.center(this.fit());
     const scale = this.scale ?? this.fit();
-    return popoutEscape(v_flex().id("diagram").size_full().bg(t.background).text_color(t.foreground)
+    return popoutFrame(popoutEscape(v_flex().id("diagram").size_full().bg(t.background).text_color(t.foreground)
       .track_focus(this.focus), () => closeOverlay(this.overlay))
       .child(h_flex().h(POPOUT_HEADER).flex_none().px(10).gap(4).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().child(this.d.title ?? "Diagram"))
@@ -75,6 +77,6 @@ export default class Diagram {
           this.x += e.delta.x; this.y += e.delta.y; cx.notify();
         })
         .on_pinch((e, cx) => this.zoom(1 + e.delta, e.local_position, cx))
-        .when(Boolean(this.size), el => el.child(image(this.d.image).absolute().left(this.x).top(this.y).w(w * scale).h(h * scale))));
+        .when(Boolean(this.size), el => el.child(image(this.d.image).absolute().left(this.x).top(this.y).w(w * scale).h(h * scale)))), this);
   }
 }

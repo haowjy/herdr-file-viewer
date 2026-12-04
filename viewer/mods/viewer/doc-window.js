@@ -4,13 +4,15 @@ import { closeOverlay } from "herdr";
 import { basename } from "./paths.js";
 import { button, copyPath } from "./ui.js";
 import { openAsTab, openAsTabButton } from "./move-to-tab.js";
-import { popoutButtons, popoutEscape, POPOUT_HEADER } from "./popout.js";
+import { popoutButtons, popoutEscape, popoutFrame, popoutSize, POPOUT_HEADER } from "./popout.js";
 import Viewer, { openInViewer } from "./viewer.js";
 
 export default class DocWindow {
   init(p, cx) {
     this.overlay = p.overlay;
     this.big = Boolean(p.big);
+    this.key = "viewer-doc";
+    this.frame = popoutSize(this.key);
     this.doc = new Viewer();
     this.doc.init({
       header: (visit, t, mark) => this.header(visit, t, mark),
@@ -50,6 +52,6 @@ export default class DocWindow {
   }
 
   render(cx) {
-    return popoutEscape(this.doc.render(cx), cx => this.closePopout(cx));
+    return popoutFrame(popoutEscape(this.doc.render(cx), cx => this.closePopout(cx)), this);
   }
 }

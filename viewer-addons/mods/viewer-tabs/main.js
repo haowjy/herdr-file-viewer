@@ -66,7 +66,7 @@ export default class Tabs extends View {
               setShared("viewer.notes-popout", null);
               closeOverlay(id);
             } else {
-              openOverlay({ kind: "window", key: "viewer-notes", width: 0.8, height: 0.8, mod: "viewer", props: { notes: true } });
+              openOverlay({ kind: "window", key: "viewer-notes", mod: "viewer", props: { notes: true } });
             }
           }
         }
