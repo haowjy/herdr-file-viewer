@@ -1,14 +1,14 @@
 // Floating Herdr windows (kind: "window"): shared opener, size toggle, Escape, and popout button.
-// Herdr does not resize these windows. They follow their content, so we size the frame
-// and let the person drag any edge. Right/bottom stay in place. Left/top shift the
-// frame during the drag, then reopen at the new spot so Herdr's origin matches.
+// Herdr does not resize these windows. They follow their content, so we size the frame.
+// Right/bottom change that frame live. Left/top have to move Herdr's origin, which only
+// `at` on a reopen can do — shifting the content with left/top leaves a empty strip.
 import { div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { closeOverlay, openOverlay, shared, setShared, theme } from "herdr";
 import { button } from "./ui.js";
 
 export const POPOUT_HEADER = 36;
-const MIN_W = 400;
+const MIN_W = 480;
 const MIN_H = 280;
 const DEFAULT = { w: 960, h: 720 };
 const EDGE = 10;
@@ -60,16 +60,15 @@ function begin(host, edges, e) {
   const local = e.local_position ?? { x: 0, y: 0 };
   host.resize = {
     edges,
-    originX: e.position.x - local.x - (host.frame.ox || 0),
-    originY: e.position.y - local.y - (host.frame.oy || 0),
+    originX: e.position.x - local.x,
+    originY: e.position.y - local.y,
     w: host.frame.w,
     h: host.frame.h,
   };
 }
 
-function applyDrag(host, e) {
+function boxFor(host, e) {
   const d = host.resize;
-  if (!d) return;
   let left = d.originX, top = d.originY, right = d.originX + d.w, bottom = d.originY + d.h;
   if (d.edges.includes("w")) left = e.position.x;
   if (d.edges.includes("e")) right = e.position.x;
@@ -83,10 +82,7 @@ function applyDrag(host, e) {
     if (d.edges.includes("n")) top = bottom - MIN_H;
     else bottom = top + MIN_H;
   }
-  host.frame.w = right - left;
-  host.frame.h = bottom - top;
-  host.frame.ox = left - d.originX;
-  host.frame.oy = top - d.originY;
+  return { left, top, w: right - left, h: bottom - top };
 }
 
 function hit(id, cursor, edges, host) {
@@ -94,15 +90,28 @@ function hit(id, cursor, edges, host) {
     .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); begin(host, edges, e); });
 }
 
+function finish(host, e) {
+  const d = host.resize;
+  if (!d) return false;
+  const box = e ? boxFor(host, e) : { left: d.originX, top: d.originY, w: host.frame.w, h: host.frame.h };
+  host.resize = null;
+  host.frame.w = box.w;
+  host.frame.h = box.h;
+  savePopoutSize(host.key, box.w, box.h);
+  const moved = box.left !== d.originX || box.top !== d.originY;
+  if (moved && host.resizeProps) {
+    openPopout({ key: host.key, props: host.resizeProps(), at: { x: box.left, y: box.top } });
+    return true;
+  }
+  return false;
+}
+
 /** Size a floating window by its content so the person can drag any edge. */
 export function popoutFrame(view, host) {
   if (host.big) return view;
   const t = theme();
   const { w, h } = host.frame;
-  const ox = host.frame.ox || 0, oy = host.frame.oy || 0;
-  return v_flex().id("popout-frame").w(w).h(h).relative()
-    .when(ox, el => el.left(ox))
-    .when(oy, el => el.top(oy))
+  return v_flex().id("popout-frame").w(w).h(h).relative().overflow_hidden()
     .child(view.size_full().min_w(0).min_h(0))
     .child(hit("popout-n", "cursor_ns_resize", "n", host).top(0).left(CORNER).right(CORNER).h(EDGE))
     .child(hit("popout-s", "cursor_ns_resize", "s", host).bottom(0).left(CORNER).right(CORNER).h(EDGE))
@@ -114,26 +123,16 @@ export function popoutFrame(view, host) {
     .child(hit("popout-se", "cursor_nwse_resize", "se", host).right(0).bottom(0).size(CORNER)
       .child(div().absolute().right(4).bottom(4).w(8).h(8).border_r(2).border_b(2).border_color(t.muted)))
     .on_window_mouse_move((e, cx) => {
-      if (!host.resize) return;
-      applyDrag(host, e);
-      cx.notify();
-    })
-    .on_window_mouse_up("left", (_e, cx) => {
       const d = host.resize;
       if (!d) return;
-      host.resize = null;
-      savePopoutSize(host.key, host.frame.w, host.frame.h);
-      const ox = host.frame.ox || 0, oy = host.frame.oy || 0;
-      if ((ox || oy) && host.resizeProps) {
-        host.frame.ox = 0;
-        host.frame.oy = 0;
-        openPopout({
-          key: host.key,
-          props: host.resizeProps(),
-          at: { x: d.originX + ox, y: d.originY + oy },
-        });
-        return;
-      }
+      if (d.edges.includes("w") || d.edges.includes("n")) return;
+      const box = boxFor(host, e);
+      host.frame.w = box.w;
+      host.frame.h = box.h;
       cx.notify();
+    })
+    .on_window_mouse_up("left", (e, cx) => {
+      if (!host.resize) return;
+      if (!finish(host, e)) cx.notify();
     });
 }

@@ -21,17 +21,18 @@ function rememberTabFile(pane, entry) {
   setShared(TAB_FILES, files);
 }
 
-export function showingDocs(path) {
+export function showingDocs(path, on = null) {
   const files = tabFiles();
   return panes().filter(({ mod, pane }) => {
     if (mod !== "viewer") return false;
     const doc = tabs.get(pane)?.doc;
-    return doc ? doc.file === path && !doc.on && !doc.visit?.edit?.removed : files[pane]?.file === path && !files[pane].on;
+    return doc ? doc.file === path && (doc.on ?? null) === on && !doc.visit?.edit?.removed
+      : files[pane]?.file === path && (files[pane].on ?? null) === on;
   });
 }
 
-export function closeDormantDocs(path) {
-  for (const { pane } of showingDocs(path)) if (!tabs.has(pane)) run("pane.close", { pane });
+export function closeDormantDocs(path, on = null) {
+  for (const { pane } of showingDocs(path, on)) if (!tabs.has(pane)) run("pane.close", { pane });
 }
 
 // The folder list: its starting width, how narrow a drag can make it, and the share of the

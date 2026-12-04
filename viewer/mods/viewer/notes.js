@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { checking, closeOverlay, focused, layout, notify, run, shared, setShared, spaces, theme, settings } from "herdr";
+import { checking, closeOverlay, focused, layout, machines, notify, run, shared, setShared, spaces, theme, settings } from "herdr";
 import { basename, join, layoutNode, watchChildren } from "./paths.js";
 import { createNote, noteEntries, noteFile, noteFilename, noteFolder, noteName, noteRows, searchNotes, prepareNoteFolder, renameNote, trashNote } from "./notes-storage.js";
 import { button, copyPath, searchField } from "./ui.js";
@@ -18,17 +18,24 @@ const NOTES_POPOUT = "viewer.notes-popout";
 const NOTES_LAST = "viewer.notes-last";
 const EXPANDED_SIZE = "notes.expanded-size";
 
+// Each machine keeps one notebook, on that machine; spaces there share it.
+// A state's id is the machine's name, or "" for this computer.
+const machineKey = on => on ?? "";
+const focusedSpace = () => spaces().find(s => s.id === focused()?.space) ?? null;
+const focusedKey = () => { const space = focusedSpace(); return space ? machineKey(space.machine) : null; };
+const machineLabel = on => on ?? "This computer";
+
 // Herdr scopes localStorage per (mod, props), so sidebar and popout copies can't share it.
-// Keep last-opened notes in shared state, pruned to live spaces.
+// Keep last-opened notes in shared state, pruned to known machines.
 const lastNotes = () => shared(NOTES_LAST) ?? {};
 const lastNoteFor = id => lastNotes()[id] ?? null;
-function setLastNote(spaceId, file) {
+function setLastNote(id, file) {
   const prev = lastNotes();
-  if ((prev[spaceId] ?? null) === (file ?? null)) return;
-  const live = new Set(spaces().map(s => s.id));
+  if ((prev[id] ?? null) === (file ?? null)) return;
+  const live = new Set([...machines().map(m => machineKey(m.name)), ...spaces().map(s => machineKey(s.machine))]);
   const map = {};
-  for (const [id, name] of Object.entries(prev)) if (live.has(id)) map[id] = name;
-  if (file) map[spaceId] = file; else delete map[spaceId];
+  for (const [key, name] of Object.entries(prev)) if (live.has(key)) map[key] = name;
+  if (file) map[id] = file; else delete map[id];
   setShared(NOTES_LAST, map);
 }
 
@@ -68,24 +75,21 @@ class NotesList {
 
   syncSpace(cx) {
     if (checking()) return;
-    const id = focused()?.space, space = spaces().find(s => s.id === id);
-    if (this.state?.id !== space?.id) {
+    const space = focusedSpace(), id = space ? machineKey(space.machine) : null;
+    if (this.state?.id !== id) {
       this.state?.watch?.cancel();
       this.state?.search?.timer?.cancel();
       this.onSpaceLeave?.();
-      this.state = space ? { id } : null;
+      this.state = space ? { id, on: space.machine ?? null } : null;
       this.search.set_value("");
+      if (space) this.prepare(this.state, cx);
     }
-    if (!space) return;
-    const old = this.state.space;
-    if (!old || old.name !== space.name || old.folder !== space.folder || old.machine !== space.machine) this.state.space = space;
-    if (!old) this.prepare(this.state, cx);
   }
 
   prepare(state, cx) {
     cx.spawn(async cx => {
       try {
-        state.dir = await noteFolder(state.space);
+        state.dir = await noteFolder(state.on);
         if (this.state !== state || !this.listActive()) return;
         state.folderError = null;
         await this.onReady(state, cx);
@@ -95,21 +99,19 @@ class NotesList {
   }
 
   prepareWrite(state) {
-    const space = state.space;
-    if (state.prepared !== space) {
-      state.prepared = space;
-      state.preparing = prepareNoteFolder(state.dir, space).catch(e => {
-        if (state.prepared === space) state.prepared = null;
-        throw e;
-      });
-    }
+    state.preparing ??= prepareNoteFolder(state.dir, state.on).catch(e => {
+      state.preparing = null;
+      throw e;
+    });
     return state.preparing;
   }
 
+  // Local notebooks follow a folder watch. Another machine's list refreshes on
+  // open, after changes made here, and with the refresh button.
   list(state, cx) {
     if (!this.listActive()) return;
     state.watch?.cancel();
-    state.watch = watchChildren(state.dir, (paths, cx) => {
+    state.watch = state.on ? null : watchChildren(state.dir, (paths, cx) => {
       if (paths.some(path => path === state.dir || noteFile(path.slice(state.dir.length + 1)))) this.refresh(state, cx);
     }, this.cx);
     cx.spawn(cx => this.refresh(state, cx));
@@ -120,7 +122,7 @@ class NotesList {
     const request = state.request = (state.request ?? 0) + 1;
     const current = () => this.state === state && this.listActive() && state.request === request;
     try {
-      const rows = await noteRows(state.dir);
+      const rows = await noteRows(state.dir, state.on);
       if (!current()) return;
       state.entries = rows;
       state.listError = null;
@@ -143,7 +145,7 @@ class NotesList {
       const current = () => this.state === state && this.listActive() && state.search === search;
       if (!current()) return;
       try {
-        search.body = await searchNotes(state.dir, query);
+        search.body = await searchNotes(state.dir, query, state.on);
       } catch (e) { search.error = e.message ?? String(e); }
       if (!current()) return;
       search.pending = false;
@@ -173,7 +175,7 @@ class NotesList {
   create(state, file, cx) {
     this.act(state, "Creating…", cx, async cx => {
       await this.prepareWrite(state);
-      const created = await createNote(state.dir, file);
+      const created = await createNote(state.dir, file, state.on);
       await this.afterCreate(state, created, cx);
     });
   }
@@ -192,17 +194,17 @@ class NotesList {
 
   openNoteAsTab(state, file) {
     const path = join(state.dir, file);
-    const pane = showingDocs(path)[0];
+    const pane = showingDocs(path, state.on)[0];
     if (pane) run("pane.focus", { pane: pane.pane });
-    else openDoc(path, null, "tab");
+    else openDoc(path, state.on, "tab");
   }
 
   copyDir(cx) {
-    const space = spaces().find(s => s.id === focused()?.space);
+    const space = focusedSpace();
     if (!space) return;
-    if (this.state?.id === space.id && this.state.dir) { copyPath(cx, this.state.dir); return; }
+    if (this.state?.id === machineKey(space.machine) && this.state.dir) { copyPath(cx, this.state.dir); return; }
     cx.spawn(async cx => {
-      try { copyPath(cx, await noteFolder(space)); }
+      try { copyPath(cx, await noteFolder(space.machine ?? null)); }
       catch (e) { notify({ title: "Notes", body: e.message ?? String(e), level: "error" }); }
     });
   }
@@ -257,8 +259,8 @@ class NotesList {
       if (visit && !await this.saveForAction(visit, cx)) return;
       const virtual = Boolean(visit?.edit.missing);
       if (virtual) await this.prepareWrite(state);
-      await SavedFile.rename(path, next, () => renameNote(path, next, virtual));
-      closeDormantDocs(path);
+      await SavedFile.rename(path, next, () => renameNote(path, next, virtual, state.on), state.on);
+      closeDormantDocs(path, state.on);
       if (lastNoteFor(state.id) === from) setLastNote(state.id, to);
       if (this.state !== state) return;
       if (this.listActive()) await this.refresh(state, cx);
@@ -268,7 +270,7 @@ class NotesList {
   remove(state, file, cx) {
     this.act(state, "Moving to Trash…", cx, async cx => {
       const path = join(state.dir, file);
-      await SavedFile.trash(path, () => trashNote(path));
+      await SavedFile.trash(path, () => trashNote(path, state.on), state.on);
       if (lastNoteFor(state.id) === file) setLastNote(state.id, null);
       if (this.state !== state) return;
       if (this.onTrashed?.(state, path, cx)) return;
@@ -304,7 +306,9 @@ class NotesList {
     const header = h_flex().h(height).flex_none().px(px).gap(4).items_center().text_size(textSize)
       .when(bordered, el => el.border_b(1).border_color(t.border))
       .child(div().font_medium().child("Notes"))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(state?.space?.name ?? ""));
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(state ? machineLabel(state.on) : ""));
+    if (state?.dir && state.on) header
+      .child(button("notes-refresh", { icon: "refresh-cw", tip: `Refresh notes from ${state.on}` }, cx => cx.spawn(cx => this.refresh(state, cx)), t));
     if (state?.dir) header
       .child(button("notes-new", { label: "+", tip: "New note" }, cx => this.create(state, null, cx), t))
       .child(button("notes-path", { icon: "copy", tip: "Copy Notes folder path" }, cx => this.copyDir(cx), t));
@@ -359,7 +363,7 @@ export default class Notes extends NotesList {
 
   open(state, file, cx) {
     if (this.state !== state || this.collapsed) return;
-    const pane = showingDocs(join(state.dir, file))[0];
+    const pane = showingDocs(join(state.dir, file), state.on)[0];
     if (pane) { run("pane.focus", { pane: pane.pane }); return; }
     setLastNote(state.id, file);
     state.inline = null;
@@ -452,8 +456,10 @@ export class NotesWindow extends NotesList {
       emptyText: () => "",
       autosave: true, popout: true,
       localWatch: cx => this.state?.watch?.pulse(cx),
-      link: path => openDoc(path, null, "tab"),
-      current: () => this.state?.id === focused()?.space,
+      // Polls the open note when it lives on another machine.
+      remoteVisible: () => this.isCurrent(),
+      link: path => openDoc(path, this.state?.on ?? null, "tab"),
+      current: () => this.isCurrent(),
     }, cx);
   }
 
@@ -464,6 +470,7 @@ export class NotesWindow extends NotesList {
     return this.doc.leave();
   }
 
+  isCurrent() { return this.state != null && this.state.id === focusedKey(); }
   listActive() { return !this.doc.file; }
   onSpaceLeave() { this.doc.leave(); }
   onReady(state, cx) { return this.restore(state, cx); }
@@ -482,13 +489,13 @@ export class NotesWindow extends NotesList {
       return;
     }
     const last = initial?.file ?? lastNoteFor(state.id);
-    const entries = await noteEntries(state.dir);
+    const entries = await noteEntries(state.dir, state.on);
     if (this.state !== state || this.doc.file || state.busy) return;
     const found = entries.some(([file]) => file === last);
     const file = found ? last : initial?.file === "notes.md" ? "notes.md" : entries[0]?.[0] ?? "notes.md";
     const virtual = !found && file === "notes.md";
     // When the restored note is already open in a tab, stay open on the list instead of closing the popout.
-    if (!virtual && showingDocs(join(state.dir, file))[0]) {
+    if (!virtual && showingDocs(join(state.dir, file), state.on)[0]) {
       this.showList(state, cx);
       return;
     }
@@ -498,7 +505,7 @@ export class NotesWindow extends NotesList {
   open(state, file, cx, { focus = false, virtual = false, mode = null } = {}) {
     if (this.state !== state || this.doc.file) return;
     const path = join(state.dir, file);
-    const pane = !virtual && showingDocs(path)[0];
+    const pane = !virtual && showingDocs(path, state.on)[0];
     if (pane) {
       if (focus) {
         run("pane.focus", { pane: pane.pane });
@@ -513,7 +520,7 @@ export class NotesWindow extends NotesList {
     state.search?.timer?.cancel(); state.search = null;
     this.filtered = null;
     state.listError = null;
-    this.doc.show(path, cx, { focus, mode, allowMissing: file === "notes.md", prepareWrite: () => this.prepareWrite(state) });
+    this.doc.show(path, cx, { on: state.on, focus, mode, allowMissing: file === "notes.md", prepareWrite: () => this.prepareWrite(state) });
     cx.notify();
   }
 
@@ -548,10 +555,10 @@ export class NotesWindow extends NotesList {
       // The default blank note has no file until its first write.
       if (visit.edit.missing) {
         await this.prepareWrite(state);
-        await createNote(state.dir, basename(visit.file));
+        await createNote(state.dir, basename(visit.file), state.on);
       }
       if (this.doc.visit !== visit) return;
-      const pane = showingDocs(visit.file)[0];
+      const pane = showingDocs(visit.file, state.on)[0];
       if (pane) {
         this.showList(state, cx);
         run("pane.focus", { pane: pane.pane });
