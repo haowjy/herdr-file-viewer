@@ -1,5 +1,6 @@
 {
   "global": {
-    "cmd-o": "mod.open:viewer"
+    "cmd-o": "mod.open:viewer",
+    "ctrl-shift-i": "mod.open:viewer"
   }
 }

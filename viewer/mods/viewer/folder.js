@@ -33,7 +33,7 @@ export class Folder {
     this.find.on("submit", (_e, cx) => this.go(cx));
   }
 
-  // Drop a path lookup that hasn't finished: navigation (Cmd-O, a doc click) must not be undone.
+  // Drop a path lookup that hasn't finished: navigation (the picker, a doc click) must not be undone.
   cancelLookups() { this.goId++; }
 
   close() {

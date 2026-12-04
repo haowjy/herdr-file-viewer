@@ -154,7 +154,7 @@ export default class DocTab {
       run("tab.rename", { id: me.tab, name: basename(this.doc.file) });
   }
 
-  // A file picked in Cmd-O while this pane was focused: take its place, like a sidebar click.
+  // A file picked in the picker while this pane was focused: take its place, like a sidebar click.
   openHere(cx) {
     const nav = shared(OPEN_HERE);
     if (!nav || !this.pane || nav.seq === this.lastNav) return;

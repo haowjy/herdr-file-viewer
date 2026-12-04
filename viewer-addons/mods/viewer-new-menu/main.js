@@ -59,7 +59,7 @@ function shortcut(name) {
 
 
 // The folder Files is looking at: the focused pane's, else the space's, on that machine.
-// focused() still names the pane underneath this overlay (Files and Cmd-O's picker read it
+// focused() still names the pane underneath this overlay (Files and the picker read it
 // the same way). Read at click time: tab.new gives the new tab focus, which would change it.
 function currentFolder() {
   const space = spaces().find(s => s.active), f = focused();

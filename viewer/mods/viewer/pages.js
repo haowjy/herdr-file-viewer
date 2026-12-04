@@ -18,7 +18,7 @@ import { cacheFor } from "./image.js";
 
 const ROOTS = ".cache/herdr-viewer/roots"; // under that machine's home: the folders the server may hand out
 
-/** Shared channel from Cmd-O to the Viewer it was opened over: navigate in place. */
+/** Shared channel from the picker to the Viewer it was opened over: navigate in place. */
 export const OPEN_HERE = "viewer.open-here";
 /** globalThis mailbox from viewer-files to the panel Viewer (`files-doc`): open inside the panel. */
 export const OPEN_PANEL = "viewer.open-panel";
