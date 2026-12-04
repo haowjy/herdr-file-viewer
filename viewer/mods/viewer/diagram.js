@@ -13,6 +13,7 @@ export default class Diagram {
     this.d = p.diagram; this.overlay = p.overlay; this.big = Boolean(p.big);
     this.key = "viewer-diagram";
     this.frame = popoutSize(this.key);
+    this.resizeProps = () => ({ diagram: this.d });
     this.scale = null; // null: fit, until the person zooms
     this.x = 0; this.y = 0;
     this.size = null;
