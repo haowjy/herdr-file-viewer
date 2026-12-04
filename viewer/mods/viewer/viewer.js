@@ -14,6 +14,9 @@ import { pasteImage } from "./clipboard.js";
 import { openPopout } from "./popout.js";
 import { pageBanner } from "./serving.js";
 
+const READ_ONLY_PASTE = "ViewerReadOnlyPaste";
+let readOnlyPasteBound = false;
+const readOnly = () => notify({ title: "Remote documents are read-only" });
 const SECTIONS = "viewer.sections";
 const sectionKey = (file, on) => JSON.stringify([on, file]);
 const sections = () => JSON.parse(localStorage.getItem(SECTIONS) ?? "[]");
@@ -302,7 +305,7 @@ export default class Viewer {
       if (!current()) return;
       try {
         await visit.prepareWrite?.();
-        if (current()) await pasteImage(editor, dirname(visit.file), current, visit.on);
+        if (current()) await pasteImage(editor, dirname(visit.file), current);
       } catch (e) { notify({ title: "Couldn't paste", body: String(e), level: "error" }); }
       cx.notify();
     });
@@ -321,7 +324,7 @@ export default class Viewer {
     this.detachEditor(visit);
     if (visit.mode === "edit") {
       const md = DOC.test(file);
-      const editor = visit.editor = code(file, text, { readonly: false, soft_wrap: md, folding: !md });
+      const editor = visit.editor = code(file, text, { readonly: Boolean(on), soft_wrap: md, folding: !md });
       edit.attachEditor(editor);
       const changed = cx => { if (this.visit === visit) this.sync(visit, cx); };
       editor.on("change", (_e, cx) => {
@@ -331,7 +334,18 @@ export default class Viewer {
         visit.edit.syncEditors();
         this.host.interacted?.();
       });
-      if (md) editor.on("paste_other", (_e, cx) => this.pasteMarkdownImage(visit, editor, cx));
+      if (md && on) {
+        // Some read-only editors consume the paste action before emitting paste_other.
+        if (!readOnlyPasteBound) {
+          cx.bind_keys(["ctrl-v", "cmd-v"].map(keystroke => ({
+            keystroke, context: READ_ONLY_PASTE, action: READ_ONLY_PASTE,
+          })));
+          readOnlyPasteBound = true;
+        }
+        editor.on("paste_other", readOnly);
+      } else if (md) {
+        editor.on("paste_other", (_e, cx) => this.pasteMarkdownImage(visit, editor, cx));
+      }
       this.position(visit);
       cx.notify();
       return;
@@ -473,7 +487,7 @@ export default class Viewer {
       .child(label);
     return h_flex().id("viewer-mode").flex_none().ml(6).p(2).gap(2).rounded(6).bg(t.chrome).border_1().border_color(t.border)
       .child(seg("viewer-preview", "Preview", this.visit.mode === "preview"))
-      .child(seg("viewer-edit", "Edit", this.visit.mode === "edit"));
+      .child(seg("viewer-edit", this.on ? "Source" : "Edit", this.visit.mode === "edit"));
   }
 
   header(t) {
@@ -549,12 +563,17 @@ export default class Viewer {
       const banner = PAGE.test(visit.file) && visit.on ? pageBanner(visit.on, visit.file, t) : null;
       const md = DOC.test(visit.file);
       const editorEl = div().id("viewer-editor").relative().flex_1().min_h(0).px(inset).pt(PART_PADDING)
+        .when(md && Boolean(visit.on), el => el.key_context(READ_ONLY_PASTE).on_action(READ_ONLY_PASTE, (_e, cx) => {
+          cx.stop_propagation();
+          readOnly();
+        }))
         .child(Editor.new(editor).size_full());
       return wrap(clipboardShortcuts(
         v_flex().size_full().min_h(0).when(Boolean(banner), el => el.child(banner)).child(editorEl),
         {
           copy: cx => copySelection(editor, cx),
           paste: cx => {
+            if (visit.on) { if (md) readOnly(); return; }
             const text = cx.read_from_clipboard();
             if (text) editor.replace(text);
             else if (md) this.pasteMarkdownImage(visit, editor, cx);
