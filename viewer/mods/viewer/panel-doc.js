@@ -1,0 +1,73 @@
+import { div } from "gpui-kit";
+import { checking, focused, layout, run } from "herdr";
+import { basename, layoutNode } from "./paths.js";
+import { OPEN_PANEL } from "./pages.js";
+import { button } from "./ui.js";
+import { openAsTab, openAsTabButton } from "./move-to-tab.js";
+import Viewer, { openInViewer } from "./viewer.js";
+
+const mailbox = Symbol.for(OPEN_PANEL);
+const activeSpace = () => focused()?.space ?? null;
+
+export default class PanelDoc {
+  init(_p, cx) {
+    this.space = activeSpace();
+    this.doc = new Viewer();
+    this.doc.init({
+      header: (visit, t, mark) => this.header(visit, t, mark),
+      emptyText: () => "Choose a file from Files",
+      link: (path, cx) => this.open(path, cx, { on: this.doc.on }),
+      current: () => this.space === activeSpace(),
+      remoteVisible: () => {
+        const root = layout(), panel = layoutNode(root, "panel"), body = layoutNode(panel, "panel-body");
+        return this.space === activeSpace() && !panel?.hidden && body?.active === "files-doc";
+      },
+    }, cx);
+    // The tab bar can hide this slot before its next render.
+    if (!checking()) cx.timer.every(200, cx => this.syncSpace(cx));
+  }
+
+  close() { return this.doc.close(); }
+
+  syncSpace(cx) {
+    const space = activeSpace();
+    if (space === this.space) return;
+    this.space = space;
+    this.doc.leave();
+  }
+
+  backToFiles() {
+    this.doc.clearFile();
+    run("layout.select", { stack: "panel-body", child: "files" });
+  }
+
+  open(path, cx, { on = null, line } = {}) {
+    const space = this.space;
+    openInViewer(path, on, cx, cx => {
+      if (activeSpace() === space) this.doc.show(path, cx, { on, line });
+    });
+  }
+
+  header(visit, t, mark) {
+    const file = visit && basename(visit.file);
+    return {
+      height: 32, gap: 4, textSize: 12.5,
+      leading: [button("panel-back", { icon: "chevron-left", tip: "Back to Files" }, cx => this.doc.guardNav(() => this.backToFiles(), cx), t)],
+      title: div().min_w(0).flex_initial().truncate().font_medium().text_color(t.foreground)
+        .when(Boolean(file), el => el.tooltip(file)).child(mark + (file ?? "Files")),
+      trailing: file ? [openAsTabButton(cx => openAsTab(this.doc, () => this.backToFiles(), cx), t)] : [],
+    };
+  }
+
+  render(cx) {
+    this.syncSpace(cx);
+    const nav = globalThis[mailbox];
+    if (nav) {
+      delete globalThis[mailbox];
+      if (nav.space === this.space) cx.timer.after(0, cx => {
+        if (nav.space === activeSpace()) this.open(nav.path, cx, nav);
+      });
+    }
+    return this.doc.render(cx);
+  }
+}

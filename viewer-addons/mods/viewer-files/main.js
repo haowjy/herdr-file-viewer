@@ -1,14 +1,14 @@
-// Herdr's Files panel, cloned so docs and pages open with the viewer: a click on a
-// Markdown file opens it beside your panes, on a page opens the browser; right-click for the choices.
-// Other files keep the panel's own preview.
+// Herdr's Files panel, cloned so clicks open files inside the panel's viewer (`files-doc`),
+// HTML pages open in the browser, PDFs open in the system app, and right-click shows the viewer menu.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, openOverlay, run } from "herdr";
+import { v_flex, h_flex, v_virtual_list, VirtualListScrollHandle, Scrollbar } from "gpui-base";
+import { spaces, panes, focused, exec, watchFolder, theme, settings, window, layout, props, openOverlay, run } from "herdr";
+import { pasteInto, pasteKey } from "./clipboard.js";
 
-// The viewer owns opening (it can't be imported across mods): a doc or page opens through a
-// one-row viewer popup ("Opening …") that opens it as a click would and closes; right-click opens the viewer's menu, which
-// always shows 3 rows (a popup needs its height up front).
-const DOC = /\.(md|mdx|markdown)$/i, PAGE = /\.html?$/i;
+// HTML pages and PDFs go through the viewer's one-row popup; right-click opens the viewer's
+// 3-row menu (a popup needs its height up front). Everything else opens inside the panel viewer.
+const PAGE = /\.html?$/i, PDF = /\.pdf$/i;
+const OPEN_PANEL = "viewer.open-panel";
 const popup = (props, rows) => openOverlay({ kind: "popup", at: "pointer", width: 230, height: rows * 30 + 8, mod: "viewer", props });
 const menu = (path, on, dir) => popup({ menu: { path, on, dir } }, 3);
 
@@ -64,10 +64,35 @@ function location() {
 }
 const key = () => JSON.stringify(location());
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
-const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
-const PER_FOLDER = 500, TOTAL = 5000;
+const PER_FOLDER = 500, TOTAL = 5000, ROW_HEIGHT = 28, WATCH_INTERVAL = 2000;
+const repoRoots = new Map();
 
-async function directory(path, on) {
+async function repoRoot(context) {
+  const { cwd, on } = context;
+  const id = JSON.stringify([on, cwd]), cached = repoRoots.get(id);
+  if (cached?.until > Date.now()) return cached.root;
+  const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
+  const root = top?.code === 0 ? top.stdout.trim() : null;
+  // Expire negative lookups too: a folder may become a repo after git init.
+  if (repoRoots.size >= 128) repoRoots.delete(repoRoots.keys().next().value);
+  repoRoots.set(id, { root, until: Date.now() + 60000 });
+  return root;
+}
+
+function filesStack(node, visible = true) {
+  visible &&= !node?.hidden;
+  if (node?.id === "panel-body") return visible && node.active === "files";
+  for (const child of node?.children ?? []) {
+    const files = filesStack(child, visible && (node.type !== "stack" || child.id === node.active));
+    if (files !== undefined) return files;
+  }
+}
+
+function sameMarks(a, b) {
+  return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(path => a[path] === b[path]);
+}
+
+async function directory(path, on, selected = "") {
   const windowsDirectory = async () => {
     // Windows PowerShell otherwise uses the console code page; exec decodes UTF-8.
     // Links keep directory attributes even when dangling; check their target.
@@ -79,9 +104,9 @@ async function directory(path, on) {
     return Array.isArray(result) ? result : [result];
   };
   if (!on && window()?.platform === "windows" && !settings()?.wsl) return windowsDirectory();
-  const script = 'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; [ "$name" = .git ] && continue; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
+  const script = 'n=0; if [ -n "$2" ] && [ -f "$1/$2" ]; then printf "f\\0%s\\0" "$2"; n=1; fi; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; if [ "$name" = .git ] || [ "$name" = "$2" ]; then continue; fi; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
   let r;
-  try { r = await exec("sh", ["-c", script, "files", path], { on }); }
+  try { r = await exec("sh", ["-c", script, "files", path, selected], { on }); }
   catch (e) {
     if (on && String(e).includes("cannot start sh: program not found")) return windowsDirectory();
     throw e;
@@ -93,22 +118,42 @@ async function directory(path, on) {
 }
 
 export default class Files extends View {
-  init(_props, cx) {
+  init(_p, cx) {
     this.saved = new Map();
+    this.focus = cx.focus_handle();
+    this.scroll = VirtualListScrollHandle.new();
+    this.docked = props()?.bare === true;
+    this.lastClick = null;
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
-    this.refresh(cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
   }
 
   refreshIfDue(cx) {
-    const active = window()?.active !== false, context = this.context;
+    const visible = this.visible(), active = window()?.active !== false;
+    const context = this.context;
+    if (!visible) {
+      if (this.showing && context) {
+        const watch = context.watch;
+        context.watch = null;
+        watch?.pending?.cancel();
+        context.pollAt = 0;
+      }
+      this.showing = false;
+      return;
+    }
+    this.showing = true;
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
-    if (!context) return;
+    const where = location();
+    if (JSON.stringify(where) !== context?.key) return this.refresh(cx, where);
     if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
     if (!active || this.loading) return;
     const now = Date.now();
-    if (context.catchUp || (context.dirtyAt && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx);
+    if (((context.catchUp || context.dirtyAt) && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx, where);
+  }
+
+  visible() {
+    return window()?.visible === true && (!this.docked || (filesStack(layout()) ?? true));
   }
 
   watch(root, context, cx) {
@@ -133,31 +178,43 @@ export default class Files extends View {
   }
 
   current(context) {
-    return this.context === context && key() === context.key;
+    return !!context && this.context === context && this.visible() && key() === context.key;
   }
 
-  async loadFolder(path, context) {
+  async loadFolder(path, context, limit) {
     const { on, cwd: root } = context;
-    const entries = await directory(path ? under(root, path) : root, on);
+    const selected = this.selected ?? "";
+    const cut = selected.lastIndexOf("/");
+    const pick = (cut < 0 ? "" : selected.slice(0, cut)) === path ? selected.slice(cut + 1) : "";
+    const entries = await directory(path ? under(root, path) : root, on, pick);
     if (!this.current(context) || (path && !this.folders.has(path))) return;
     const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
-    this.entries.set(path, entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used))).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
-    if (entries.length > PER_FOLDER || used + entries.length > TOTAL) this.limited = true;
+    const sorted = entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used)))
+      .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
+    const old = this.entries.get(path);
+    if (!old || old.length !== sorted.length || sorted.some((entry, i) => entry.name !== old[i].name || entry.dir !== old[i].dir)) {
+      this.entries.set(path, sorted);
+      this.tree = null;
+      limit.changed = true;
+    }
+    if (entries.length > PER_FOLDER || used + entries.length > TOTAL) limit.value = true;
   }
 
-  refresh(cx) {
-    const { cwd, on } = location(), next = key();
+  refresh(cx, where = location()) {
+    if (!this.visible()) return;
+    const next = JSON.stringify(where);
+    const { cwd, on } = where;
     const visiting = next !== this.context?.key;
     if (visiting) {
       if (this.context) {
-        this.saved.set(this.context.key, { folders: this.folders, file: this.file });
+        this.saved.set(this.context.key, { folders: this.folders });
         this.context.watch?.pending?.cancel();
       }
       const saved = this.saved.get(next);
-      this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
-      this.pending = new Set(); this.marks = {}; this.show(null); this.error = null; this.limited = false;
+      this.context = { key: next, ...where, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
+      this.pending = new Set(); this.marks = {}; this.error = null; this.limited = false; this.tree = null;
       this.loading = false;
-      if (saved?.file) this.show(saved.file, cx);
+      this.selected = null; this.reveal = false; this.lastClick = null;
     }
     const context = this.context;
     const now = Date.now();
@@ -165,6 +222,7 @@ export default class Files extends View {
       context.catchUp = false;
       context.dirtyAt = 0;
       context.pollAt = now + 10000;
+      if (visiting) cx.notify();
       return;
     }
     if (this.loading) return;
@@ -178,27 +236,30 @@ export default class Files extends View {
     context.catchUp = false;
     context.pollAt = context.watchAt = now + 10000;
     this.loading = true;
-    this.limited = false;
+    const initial = !this.entries.has(""), error = this.error, limited = this.limited;
+    const limit = { value: false };
+    if (visiting) cx.notify();
+    let marksChanged = false;
     cx.spawn(async cx => {
       try {
         this.watch(cwd, context, cx);
         const dirtyAtListing = context.dirtyAt;
         for (const path of ["", ...this.folders]) {
           if (!this.current(context)) return;
-          await this.loadFolder(path, context);
+          await this.loadFolder(path, context, limit);
         }
-        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
+        if (!this.current(context)) return;
+        const root = await repoRoot(context);
         if (!this.current(context)) return;
         const marks = {};
         let covered = dirtyAtListing;
-        if (top?.code === 0) {
-          const root = top.stdout.trim();
-          const scan = await repoStatus(root, on, request, cx, () => this.context === context);
+        if (root) {
+          const scan = await repoStatus(root, on, request, cx, () => this.current(context));
           if (!scan || !this.current(context)) return;
           const { status, started, pollAt, watchAt } = scan;
           context.lastStatus = started;
           context.pollAt = pollAt;
-          context.watchAt = watchAt;
+          context.watchAt = Math.max(watchAt, Date.now() + WATCH_INTERVAL);
           covered = Math.min(dirtyAtListing, started);
           if (request.urgent && request.after > started) context.catchUp = true;
           if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) {
@@ -206,20 +267,26 @@ export default class Files extends View {
             marks[under(root, entry.slice(3))] = xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
           }
         } else {
-          context.watchAt = Date.now();
+          context.watchAt = Date.now() + WATCH_INTERVAL;
         }
         if (!this.current(context)) return;
         if (context.dirtyAt <= covered) context.dirtyAt = 0;
-        this.marks = marks; this.error = null;
+        marksChanged = !sameMarks(this.marks, marks);
+        if (marksChanged) this.marks = marks;
+        this.error = null;
+        this.limited = limit.value;
       } catch (e) { if (this.current(context)) this.error = String(e); }
       finally {
-        if (this.context === context) this.loading = false;
-        cx.notify();
+        if (this.context === context) {
+          this.loading = false;
+          if (this.current(context) && (initial || limit.changed || marksChanged || this.error !== error || this.limited !== limited)) cx.notify();
+        }
       }
     });
   }
 
   toggle(path, cx) {
+    this.tree = null;
     if (this.folders.has(path)) {
       for (const folder of [...this.folders]) if (folder === path || folder.startsWith(path + "/")) {
         this.folders.delete(folder);
@@ -231,7 +298,11 @@ export default class Files extends View {
         const context = this.context;
         this.pending.add(path);
         cx.spawn(async cx => {
-          try { await this.loadFolder(path, context); }
+          const limit = { value: this.limited };
+          try {
+            await this.loadFolder(path, context, limit);
+            if (this.current(context)) this.limited = limit.value;
+          }
           catch (e) { if (this.current(context)) this.error = String(e); }
           finally { if (this.context === context) this.pending.delete(path); cx.notify(); }
         });
@@ -240,74 +311,143 @@ export default class Files extends View {
     cx.notify();
   }
 
-  show(path, cx) {
-    this.code?.release(); this.code = null; this.file = path; this.fileError = null;
-    if (!path || !cx) return;
-    const context = this.context, root = this.root, on = this.on;
-    cx.spawn(async cx => {
-      try {
-        const text = await readTextFile(under(root, path), { on });
-        if (this.file !== path || !this.current(context)) return;
-        if (text === null) { this.fileError = "This file is no longer available"; return; }
-        if (text.includes("\0")) { this.fileError = "Binary file · no text preview"; return; }
-        const t = theme(), ext = path.includes(".") ? path.split(".").pop() : "txt";
-        this.code = EditorState.new({ language: LANG[ext] ?? ext, readonly: true,
-          value: text.length > 400000 ? text.slice(0, 400000) + "\n… (file truncated)" : text,
-          syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 } });
-      } catch { if (this.file === path && this.current(context)) this.fileError = "Cannot preview this file (binary, too large, or unreadable)"; }
-      finally { cx.notify(); }
-    });
+  keyDown(e, cx) {
+    const rows = this.flatRows();
+    const at = this.selected ? rows.findIndex(row => row.path === this.selected) : -1;
+    const row = rows[at];
+    if (pasteKey(e)) {
+      cx.stop_propagation();
+      const folder = row?.entry.dir ? row.path : row?.parent ?? "";
+      const context = this.context;
+      if (!context?.cwd) return;
+      cx.spawn(async cx => {
+        const names = await pasteInto(folder ? under(context.cwd, folder) : context.cwd, context.on, true);
+        if (!names.length || !this.current(context)) return;
+        if (folder) {
+          this.folders.add(folder);
+          this.tree = null;
+        }
+        this.selected = folder ? under(folder, names.at(-1)) : names.at(-1);
+        this.reveal = true;
+        context.catchUp = true;
+        context.watchAt = 0;
+        cx.notify();
+      });
+      return;
+    }
+    if (e.modifiers.platform || e.modifiers.control || e.modifiers.alt) return;
+    if ((e.key === "up" || e.key === "down") && rows.length) {
+      this.selected = rows[Math.max(0, Math.min(rows.length - 1, at + (e.key === "up" ? -1 : 1)))].path;
+      this.reveal = true;
+    } else if (e.key === "left" && row) {
+      if (this.folders.has(row.path)) this.toggle(row.path, cx);
+      else if (row.parent) { this.selected = row.parent; this.reveal = true; }
+    } else if (e.key === "right" && row?.entry.dir) {
+      if (!this.folders.has(row.path)) this.toggle(row.path, cx);
+      else if (rows[at + 1]?.parent === row.path) { this.selected = rows[at + 1].path; this.reveal = true; }
+    } else if (e.key === "enter" && row) this.activate(row, 1, cx);
+    else return;
+    cx.stop_propagation();
+    cx.notify();
   }
 
-  rows(prefix, depth, out, t) {
-    if (out.length >= TOTAL || depth > 40) return out;
-    for (const entry of this.entries.get(prefix) ?? []) {
-      if (out.length >= TOTAL) break;
-      const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];
-      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
-        .on_click((e, cx) => {
-          if (entry.dir) {
-            if (e.click_count > 1) {
-              run("pane.split", { direction: "right", mod: "viewer", props: { dir: under(this.root, path), on: this.on ?? null } });
-              return;
-            }
-            this.toggle(path, cx);
-            return;
-          }
-          if (e.click_count > 1) return; // the first click already opened it
-          if (DOC.test(path) || PAGE.test(path)) popup({ open: { path: under(this.root, path), on: this.on ?? null } }, 1);
-          else this.show(path, cx);
-        })
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); menu(under(this.root, path), this.on ?? null, entry.dir); })
-        .when(entry.dir, el => el.tooltip("Double-click to open in a viewer · right-click for options"))
-        .child(entry.dir ? svg(`mods/viewer-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
-        .child(svg(`mods/viewer-files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
-        .child(div().flex_1().min_w(0).truncate().child(entry.name))
-        .when(Boolean(mark), el => el.child(div().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))));
-      if (entry.dir && open) this.rows(path, depth + 1, out, t);
+  openInPanel(path) {
+    if (!this.current(this.context)) return;
+    globalThis[Symbol.for(OPEN_PANEL)] = { path: under(this.root, path), on: this.on ?? null, space: this.context.space };
+    run("layout.select", { stack: "panel-body", child: "files-doc" });
+  }
+
+  flatRows() {
+    if (this.tree) return this.tree;
+    const out = [];
+    const add = (parent, depth) => {
+      if (depth > 40) return;
+      for (const entry of this.entries.get(parent) ?? []) {
+        if (out.length >= TOTAL) break;
+        const path = parent ? under(parent, entry.name) : entry.name;
+        const open = entry.dir && this.folders.has(path);
+        out.push({ path, entry, parent, depth, open });
+        if (open) add(path, depth + 1);
+      }
+    };
+    add("", 0);
+    return this.tree = out;
+  }
+
+  activate({ path, entry }, clicks, cx) {
+    this.selected = path;
+    this.reveal = false;
+    if (entry.dir) {
+      if (clicks > 1) run("pane.split", { direction: "right", mod: "viewer", props: { dir: under(this.root, path), on: this.on ?? null } });
+      else this.toggle(path, cx);
+    } else if (clicks === 1) {
+      if (PAGE.test(path) || PDF.test(path)) popup({ open: { path: under(this.root, path), on: this.on ?? null } }, 1);
+      else this.openInPanel(path);
+      cx.notify();
     }
-    return out;
+  }
+
+  row({ path, entry, depth, open }, t) {
+    const mark = this.marks[under(this.root, path)];
+    return h_flex().id(`file-${path}`).h(ROW_HEIGHT).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
+      .when(path === this.selected, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+      .when(entry.dir, el => el.tooltip("Double-click to open in a viewer · right-click for options"))
+      .child(entry.dir ? svg(`mods/viewer-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
+      .child(svg(`mods/viewer-files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
+      .child(div().flex_1().min_w(0).truncate().child(entry.name))
+      .when(Boolean(mark), el => el.child(div().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark)));
   }
 
   render(cx) {
-    if (key() !== this.context?.key) this.refresh(cx);
-    else this.refreshIfDue(cx);
+    const rows = this.flatRows(), id = "files-tree", context = this.context;
+    if (this.reveal) {
+      const i = rows.findIndex(row => row.path === this.selected);
+      if (i >= 0) {
+        const range = this.visibleRange;
+        if (range?.rows !== rows || i < range.start || i >= range.end) this.scroll.scroll_to_item(i, "center");
+        this.reveal = false;
+      }
+    }
     const t = theme();
-    const font = this.code ? settings() : null;
     const bare = props()?.bare === true;
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+      .track_focus(this.focus).on_mouse_down("left", () => this.focus.focus())
+      .on_key_down((e, cx) => this.keyDown(e, cx))
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
         .when(bare, el => el.text_size(12.5))
         .when(!bare, el => el.border_b(1).border_color(t.border))
-        .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => { this.show(null); cx.notify(); }).child("←")))
         .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
-        .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(this.file ?? this.root?.split(/[\\/]/).pop() ?? "")))
-      .when(!this.file, el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t))
+        .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(this.root?.split(/[\\/]/).pop() ?? "")))
+      .child(v_flex().flex_1().min_h(0).px(6)
+        .when(rows.length > 0, el => el.child(div().relative().flex_1().min_h(0)
+          .child(v_virtual_list(id, rows.length, ROW_HEIGHT, i => rows[i].path,
+            ({ start, end }) => {
+              // GPUI asks for one representative row before it asks for the viewport.
+              if (end - start > 1) this.visibleRange = { rows, start, end };
+              return rows.slice(start, end).map(row => this.row(row, t));
+            })
+            .size_full().track_scroll(this.scroll)
+            .on_item_click((path, cx) => {
+              if (!this.current(context)) return;
+              const row = this.flatRows().find(r => r.path === path);
+              if (!row) return;
+              this.focus.focus();
+              // The list reports a key but no mouse click count.
+              const now = Date.now(), last = this.lastClick;
+              const twice = last?.path === path && now - last.at <= 450;
+              this.lastClick = twice ? null : { path, at: now };
+              this.activate(row, twice ? 2 : 1, cx);
+            })
+            .on_item_secondary_click((path, _e, cx) => {
+              if (!this.current(context)) return;
+              const row = this.flatRows().find(r => r.path === path);
+              if (!row) return;
+              cx.stop_propagation();
+              menu(under(this.root, path), this.on ?? null, row.entry.dir);
+            }))
+          .child(Scrollbar.vertical(id).viewport_from_layout().absolute().right(0).top(0).bottom(0).w(9))))
         .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
-        .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
-      .when(Boolean(this.file), el => el.child(this.code
-        ? Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)
-        : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")));
+        .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total"))));
   }
 }

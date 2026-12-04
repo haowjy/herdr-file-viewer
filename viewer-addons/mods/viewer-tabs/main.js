@@ -38,7 +38,8 @@ function mix(background, foreground, weight) {
 }
 
 function shownPanel(panel, body) {
-  return panel && !panel.hidden ? body?.active ?? null : null;
+  const active = panel && !panel.hidden ? body?.active ?? null : null;
+  return active === "files-doc" ? "files" : active;
 }
 
 function savedPanels() {
@@ -136,7 +137,8 @@ export default class Tabs extends View {
       this.space = space.id;
       this.pending = null;
       const want = enabled.includes(stored) ? stored : null;
-      if (switching && want !== now) {
+      if (switching && (want !== now || body?.active === "files-doc")) {
+        if (!want && body?.active === "files-doc") run("layout.select", { stack: "panel-body", child: "files" });
         this.showPanel(want, cx);
         return;
       }
@@ -155,7 +157,13 @@ export default class Tabs extends View {
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
-    const allPanes = panes();
+    const byTab = new Map();
+    for (const pane of panes()) {
+      let group = byTab.get(pane.tab);
+      if (!group) byTab.set(pane.tab, group = { panes: [], lead: pane });
+      group.panes.push(pane);
+      if (!group.lead.program?.agent && pane.program?.agent) group.lead = pane;
+    }
     const root = layout(), sidebar = findNode(root, SIDEBAR.id), w = window();
     rememberWidth(root, sidebar);
     this.syncSidebar(sidebar);
@@ -196,13 +204,13 @@ export default class Tabs extends View {
       .accessibility_label(label).tooltip(label).on_mouse_down("left", stop).on_click(action).child(icon);
     // A full-screen program that paints its own background (black, say) fills the sheet under the
     // active tab: the tab takes that color too, so it still reads as part of the sheet.
-    const onSheet = allPanes.filter(p => p.tab === selected);
+    const onSheet = byTab.get(selected)?.panes ?? [];
     const sheetColor = (onSheet.find(p => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
     const sheetInk = sheetColor && inkOn(sheetColor);
     const closeInk = sheetColor && mix(sheetColor, sheetInk, 0.78);
     const foot = side => svg(`mods/viewer-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
     const item = (c, i) => {
-      const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
+      const lead = byTab.get(c.id)?.lead;
       const program = lead?.program;
       const name = label(c, lead);
       const programSheet = c.active && sheetColor;
@@ -240,7 +248,7 @@ export default class Tabs extends View {
     const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
     this.syncPanel(space, panel, body, enabled, cx);
     const panelButton = (id, label, icon) => {
-      const on = panel && !panel.hidden && body?.active === id;
+      const on = shownPanel(panel, body) === id;
       return h_flex().id(`panel-${id}`).h(28).px(9).gap(6).flex_none().items_center().rounded(7)
         .accessibility_label(label).when(!panelLabels, el => el.tooltip(label))
         .text_size(12.5).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)

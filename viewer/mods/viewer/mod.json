@@ -1,1 +1,2 @@
-{ "place": "none", "title": "Viewer", "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 720, "height": 0.6 } }
+{ "place": "none", "title": "Viewer", "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 720, "height": 0.6 },
+  "link_handlers": [{ "kind": "file", "pattern": "(?i)\\.(?:md|mdx|markdown|csv|tsv|mmd)$" }] }

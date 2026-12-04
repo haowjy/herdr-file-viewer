@@ -1,4 +1,5 @@
 {
+  "link_handlers": ["viewer"],
   "id": "root",
   "cloned_from": {
     "name": "main",
@@ -280,6 +281,21 @@
                   "part": "agents"
                 }
               }
+            },
+            {
+              "id": "notes",
+              "type": "block",
+              "size": {
+                "weight": 1
+              },
+              "min": 32,
+              "content": {
+                "mod": "viewer",
+                "props": {
+                  "notes": true,
+                  "collapsible": true
+                }
+              }
             }
           ]
         },
@@ -394,6 +410,16 @@
                             "mod": "viewer-files",
                             "props": {
                               "bare": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "files-doc",
+                          "type": "block",
+                          "content": {
+                            "mod": "viewer",
+                            "props": {
+                              "panel": true
                             }
                           }
                         },

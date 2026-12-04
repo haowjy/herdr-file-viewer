@@ -2,12 +2,12 @@
 // The title bar moves the window (a press the view doesn't stop drags it); Expand reopens it
 // bigger in its place (same key).
 // props: { diagram: { image (the 4x copy), w, h (the diagram's own size), title }, overlay }.
-import { View, div, image } from "gpui-kit";
+import { div, image } from "gpui-kit";
 import { button } from "./ui.js";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, closeOverlay, openOverlay } from "herdr";
 
-export default class Diagram extends View {
+export default class Diagram {
   init(p = {}, cx) {
     this.d = p.diagram; this.overlay = p.overlay;
     this.scale = null; // null: fit, until the person zooms

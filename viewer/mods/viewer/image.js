@@ -1,169 +1,224 @@
-// Images in a doc tab. GPUI reads pixels on this Mac, so a file on another machine is copied
-// into the app home first (the same way mermaid's SVG files live under app home). The cache is
-// named by a SHA-256 of machine, path and version; it never holds authoritative state.
+// GPUI reads pixels here. Versioned files under app home keep its image cache
+// from returning stale pixels after an edit, and let remote images be opened locally.
+import { Buffer } from "buffer";
+import { createHash, randomUUID } from "crypto";
+import { exists, mkdir, readFile, unlink, writeFile } from "fs/promises";
 import { exec, appHome, checking } from "herdr";
 import { dirname, normalize, expand } from "./paths.js";
 
-const DIR = "data/images";
+const DIR = "data/images", DAYS = 7;
+const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+const extension = path => (/\.[a-z0-9]+$/i.exec(path)?.[0] ?? "").toLowerCase();
+let nextSweep = 0;
 
-// Dimensions from the bytes, so the image can be fitted and zoomed like a Mermaid diagram.
-// Python 3 is already needed by Cmd-O's indexer; no imaging library required.
-const SIZE = String.raw`import re
-import struct
-import sys
-
-with open(sys.argv[1], "rb") as f:
-    b = f.read(65536)
-w = h = 0
-if b.startswith(b"\x89PNG\r\n\x1a\n") and len(b) >= 24:
-    w, h = struct.unpack(">II", b[16:24])
-elif b[:6] in (b"GIF87a", b"GIF89a"):
-    w, h = struct.unpack("<HH", b[6:10])
-elif b[:2] == b"\xff\xd8":
-    i = 2
-    while i + 9 < len(b):
-        if b[i] != 0xFF:
-            i += 1
-            continue
-        m = b[i + 1]
-        if m in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
-            h, w = struct.unpack(">HH", b[i + 5:i + 9])
-            break
-        if m in (0xD8, 0xD9) or 0xD0 <= m <= 0xD7:
-            i += 2
-            continue
-        i += 2 + struct.unpack(">H", b[i + 2:i + 4])[0]
-elif b[:4] == b"RIFF" and b[8:12] == b"WEBP":
-    kind = b[12:16]
-    if kind == b"VP8X":
-        w = int.from_bytes(b[24:27], "little") + 1
-        h = int.from_bytes(b[27:30], "little") + 1
-    elif kind == b"VP8 ":
-        w, h = struct.unpack("<HH", b[26:30])
-        w, h = w & 0x3FFF, h & 0x3FFF
-    elif kind == b"VP8L":
-        bits = int.from_bytes(b[21:25], "little")
-        w, h = (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
-elif b[:2] == b"BM" and len(b) >= 26:
-    w, h = struct.unpack("<ii", b[18:26])
-    h = abs(h)
-elif b[:4] == b"\x00\x00\x01\x00" and len(b) >= 8:
-    # ICO: the first directory entry's width/height bytes; 0 means 256.
-    w, h = b[6] or 256, b[7] or 256
-else:
-    text = b[:4096].decode("utf-8", "ignore")
-    m = re.search(r"<svg\b[^>]*>", text, re.I | re.S)
-    if m:
-        tag = m.group(0)
-        def num(attr):
-            pat = r"\b" + attr + r"\s*=\s*"
-            mm = re.search(pat + r'"([^"]*)"', tag, re.I) or re.search(pat + r"'([^']*)'", tag, re.I)
-            return mm.group(1) if mm else None
-        def dim(v):
-            if not v: return None
-            v = v.strip()
-            if v.endswith("%"): return None
-            mm = re.match(r"[0-9.]+", v)
+function sweep() {
+  if (Date.now() < nextSweep) return;
+  nextSweep = Date.now() + 24 * 60 * 60 * 1000;
+  // Reads and writes are both activity. Do not evict files GPUI recently opened.
+  exec("python3", ["-c", String.raw`import os, stat, sys, time
+cutoff = time.time() - int(sys.argv[2]) * 86400
+try:
+    with os.scandir(sys.argv[1]) as entries:
+        for entry in entries:
             try:
-                return float(mm.group(0)) if mm else None
-            except ValueError:
-                return None
-        wv, hv = dim(num("width")), dim(num("height"))
-        box = num("viewBox")
-        if wv and hv:
-            w, h = wv, hv
-        if (not w or not h) and box:
-            parts = re.split(r"[\s,]+", box.strip())
-            if len(parts) >= 4:
-                try:
-                    w, h = float(parts[2]), float(parts[3])
-                except ValueError:
-                    pass
-if not w or not h:
-    sys.exit(1)
-print(int(w), int(h))
+                st = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode) and max(st.st_atime, st.st_mtime) < cutoff:
+                    os.unlink(entry.path)
+            except FileNotFoundError:
+                pass
+except FileNotFoundError:
+    pass
+`, `${appHome()}/${DIR}`, String(DAYS)]).catch(() => {});
+}
+
+function dimensions(bytes) {
+  // The host exposes readFile, not ranged reads. Inspect only the header in JS.
+  const b = bytes.subarray(0, 65536), d = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const ascii = (start, end) => String.fromCharCode(...b.subarray(start, end));
+  const le24 = at => b[at] | b[at + 1] << 8 | b[at + 2] << 16;
+  if (b.length >= 24 && b[0] === 137 && ascii(1, 8) === "PNG\r\n\x1a\n") {
+    return [d.getUint32(16), d.getUint32(20)];
+  }
+  if (b.length >= 10 && /^GIF8[79]a$/.test(ascii(0, 6))) {
+    return [d.getUint16(6, true), d.getUint16(8, true)];
+  }
+  if (b[0] === 255 && b[1] === 216) {
+    let i = 2;
+    while (i + 3 < b.length) {
+      if (b[i++] !== 255) break;
+      while (b[i] === 255) i++;
+      const marker = b[i++];
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 1 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (i + 2 > b.length) break;
+      const len = d.getUint16(i);
+      if (len < 2 || i + len > b.length) break;
+      if (len >= 7 && marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        return [d.getUint16(i + 5), d.getUint16(i + 3)];
+      }
+      i += len;
+    }
+  }
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") {
+    const kind = ascii(12, 16);
+    if (kind === "VP8X" && b.length >= 30) return [le24(24) + 1, le24(27) + 1];
+    if (kind === "VP8 " && b.length >= 30) return [d.getUint16(26, true) & 0x3fff, d.getUint16(28, true) & 0x3fff];
+    if (kind === "VP8L" && b.length >= 25) {
+      const bits = d.getUint32(21, true);
+      return [(bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1];
+    }
+  }
+  const tag = /<svg\b[^>]*>/i.exec(Buffer.from(b.subarray(0, 4096)).toString("utf8"))?.[0];
+  if (tag) {
+    const attr = name => new RegExp(`\\s${name}\\s*=\\s*(["'])(.*?)\\1`, "is").exec(tag)?.[2]?.trim();
+    const dim = name => { const v = attr(name); return v?.endsWith("%") ? 0 : parseFloat(v); };
+    const w = dim("width"), h = dim("height");
+    if (w > 0 && h > 0) return [w, h];
+    return attr("viewBox")?.split(/[\s,]+/).slice(2, 4).map(Number);
+  }
+}
+
+// Formats not handled above (BMP / ICO). GPUI still gets a usable starting size
+// for other formats it can decode, or an image error from the renderer.
+const SIZE = String.raw`import struct, sys
+with open(sys.argv[1], "rb") as f:
+    b = f.read(26)
+if b[:2] == b"BM" and len(b) >= 26:
+    w, h = struct.unpack("<ii", b[18:26])
+    print(w, abs(h))
+elif b[:4] == b"\x00\x00\x01\x00" and len(b) >= 8:
+    print(b[6] or 256, b[7] or 256)
 `;
 
-async function digest(s) {
-  const r = await exec("python3", ["-c", "import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())", s]);
-  if (r.code !== 0 || !/^[0-9a-f]{64}$/.test(r.stdout.trim())) throw new Error("Could not name the cache file");
-  return r.stdout.trim();
+const sizes = new Map();
+function remember(map, key, value, limit) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > limit) map.delete(map.keys().next().value);
+  return value;
 }
 
-async function sized(rel) {
-  let w = 800, h = 600;
-  const size = await exec("python3", ["-c", SIZE, `${appHome()}/${rel}`]);
-  if (size.code === 0) {
-    const [pw, ph] = size.stdout.trim().split(/\s+/).map(Number);
-    if (pw > 0 && ph > 0) { w = pw; h = ph; }
+async function sized({ rel, local, bytes }) {
+  const cached = sizes.get(rel);
+  if (cached) return cached;
+  let [w, h] = dimensions(bytes ?? await readFile(local)) ?? [];
+  if (!(Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0)) {
+    const r = await exec("python3", ["-c", SIZE, local]).catch(() => null);
+    [w, h] = r?.stdout.trim().split(/\s+/).map(Number) ?? [];
+    if (!(w > 0 && h > 0)) [w, h] = [800, 600];
   }
-  return { path: rel, w, h };
+  return remember(sizes, rel, { path: rel, w, h }, 512);
 }
 
-/** Copy a binary file here (GPUI and the system viewer only read local bytes). Returns both
- *  forms of the cache path. Local files are copied afresh on edits; remote ones are copied once. */
-export async function cacheFor(file, on, ext = (/\.[a-z0-9]+$/i.exec(file)?.[0] ?? "").toLowerCase()) {
-  const parts = [on ?? "", file];
-  if (on) {
-    const st = await exec("sh", ["-c", 'hc exec --on "$1" python3 -c \'import os,sys; s=os.stat(sys.argv[1]); print(s.st_size, s.st_mtime_ns)\' "$2"', "doc", on, file]).catch(() => ({ code: 1, stdout: "" }));
-    if (st.code === 0) parts.push(st.stdout.trim());
+const cachePath = (key, ext) => {
+  const rel = `${DIR}/${key}${ext}`;
+  return { rel, local: `${appHome()}/${rel}` };
+};
+
+let dirReady;
+const ensureDir = () => dirReady ??= mkdir(`${appHome()}/${DIR}`, { recursive: true }).catch(e => { dirReady = null; throw e; });
+
+async function fill(local, write) {
+  if (await exists(local)) return;
+  await ensureDir();
+  const tmp = `${local}.${randomUUID()}`;
+  try {
+    await write(tmp);
+    const r = await exec("mv", ["--", tmp, local]);
+    if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not cache the file");
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
   }
-  const rel = `${DIR}/${await digest(JSON.stringify(parts))}${ext}`;
-  const local = `${appHome()}/${rel}`;
-  if (!on || (await exec("test", ["-f", local])).code !== 0) {
-    const tmp = `${local}.${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const copy = on
-      ? ["sh", ["-c", 'mkdir -p "$1" && hc exec --on "$2" cat "$3" > "$4" && mv "$4" "$5" || { rm -f "$4"; exit 1; }', "doc",
-        `${appHome()}/${DIR}`, on, file, tmp, local]]
-      : ["sh", ["-c", 'mkdir -p "$1" && cp "$2" "$3" && mv "$3" "$4" || { rm -f "$3"; exit 1; }', "doc",
-        `${appHome()}/${DIR}`, file, tmp, local]];
-    const r = await exec(copy[0], copy[1]);
+}
+
+/** Copy a binary on a cache miss; return its absolute and app-home-relative paths. */
+export async function cacheFor(file, on, ext = extension(file)) {
+  sweep();
+  if (!on) {
+    let bytes;
+    try { bytes = await readFile(file); }
+    catch (error) {
+      // The host's JS filesystem only reads within its grants. Herdr can
+      // still open a file a user chose outside home via its usual exec path.
+      if (!String(error).includes("outside every granted read root")) throw error;
+    }
+    if (bytes) {
+      const paths = cachePath(digest(bytes), ext);
+      await fill(paths.local, tmp => writeFile(tmp, bytes));
+      return { ...paths, bytes };
+    }
+  }
+  const st = await exec("python3", ["-c",
+    "import os,sys; s=os.stat(sys.argv[1]); print(s.st_size, s.st_mtime_ns)", file], { on });
+  if (st.code !== 0 || !/^\d+ -?\d+$/.test(st.stdout.trim())) throw new Error(st.stderr.trim() || "Could not stat the file");
+  const paths = cachePath(digest(JSON.stringify([on ?? null, file, st.stdout.trim()])), ext);
+  await fill(paths.local, async tmp => {
+    const r = on
+      ? await exec("sh", ["-c", 'hc exec --on "$1" cat "$2" > "$3"', "doc", on, file, tmp])
+      : await exec("cp", [file, tmp]);
     if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file here");
-  }
-  return { local, rel };
+  });
+  return paths;
 }
 
 /** { path (relative to app home, for image()), w, h }. `on` names the machine holding the file. */
 export async function imageFor(file, on) {
-  const { rel } = await cacheFor(file, on);
-  return sized(rel);
+  return sized(await cacheFor(file, on));
 }
 
-/** An image linked by URL in a doc: download it here, keeping only real image replies. */
 export async function imageUrl(url) {
-  let ext = "";
-  try { ext = (/\.[a-z0-9]+(?=$|[?#])/i.exec(new URL(url).pathname)?.[0] ?? "").toLowerCase(); } catch { /* keep */ }
-  const rel = `${DIR}/${await digest(url)}${ext || ".img"}`;
-  const local = `${appHome()}/${rel}`;
-  if ((await exec("test", ["-f", local])).code !== 0) {
-    const tmp = `${local}.${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    await exec("mkdir", ["-p", `${appHome()}/${DIR}`]);
-    const r = await exec("curl", ["-fsSL", "--max-time", "30", "-o", tmp, "-w", "%{content_type}", url]);
-    if (r.code !== 0 || !/^image\//.test(r.stdout)) {
-      await exec("rm", ["-f", tmp]);
-      throw new Error("No image at that URL");
-    }
-    const mv = await exec("mv", [tmp, local]);
-    if (mv.code !== 0) throw new Error("Could not cache the image");
-  }
-  return sized(rel);
+  sweep();
+  const paths = cachePath(digest(url), extension(new URL(url).pathname) || ".img");
+  await fill(paths.local, async tmp => {
+    const r = await exec("curl", ["-fsSL", "--max-time", "30", "-o", tmp, "-w", "%{content_type}", "--", url]);
+    if (r.code !== 0 || !/^image\//.test(r.stdout)) throw new Error("No image at that URL");
+  });
+  return sized(paths);
 }
 
-/** Resolve a doc's `![alt](src)` parts: relative to the doc, `~/` on its machine, or a URL.
- *  Sequential, like diagrams, so a doc with many screenshots doesn't spike the network. */
+const docs = new Map();
+const docKey = (file, on) => JSON.stringify([on ?? null, file]);
+
+// Called at a reload/watch boundary, not on each preview repaint.
+export function forgetImages(file, on) {
+  docs.delete(docKey(file, on));
+}
+
+/** Resolve a doc's `![alt](src)` parts, fetching misses sequentially. */
 export async function drawImages(parts, file, on, current, drawn) {
-  if (checking()) return;
-  for (const s of parts.filter(s => s.img)) {
-    const isUrl = /^https?:\/\//i.test(s.img.src);
-    let src = s.img.src;
-    if (!isUrl) try { src = decodeURIComponent(src); } catch { /* keep raw */ }
+  if (checking() || !current()) return;
+  const images = parts.filter(s => s.img);
+  const key = docKey(file, on), cached = docs.get(key) ?? new Map();
+  if (!images.length) { docs.delete(key); return; }
+  const resolved = remember(docs, key, new Map(), 32);
+  let ready = false;
+  for (const s of images) {
+    const image = cached.get(s.img.src);
+    if (!image) continue;
+    s.image = image;
+    resolved.set(s.img.src, image);
+    ready = true;
+  }
+  if (ready) drawn();
+  for (const s of images) {
+    if (!current()) return;
+    if (s.image) continue;
+    const raw = s.img.src;
     try {
-      if (isUrl) s.image = await imageUrl(src);
-      else {
-        const path = normalize(src.startsWith("/") || src === "~" || src.startsWith("~/")
-          ? await expand(src, on) : `${dirname(file)}/${src}`);
-        s.image = await imageFor(path, on);
+      let image = resolved.get(raw);
+      if (!image) {
+        if (/^https?:\/\//i.test(raw)) image = await imageUrl(raw);
+        else {
+          let src = raw;
+          try { src = decodeURIComponent(src); } catch { /* keep raw */ }
+          const path = normalize(src.startsWith("/") || src === "~" || src.startsWith("~/")
+            ? await expand(src, on) : `${dirname(file)}/${src}`);
+          image = await imageFor(path, on);
+        }
+        resolved.set(raw, image);
       }
+      s.image = image;
     } catch { s.failed = true; }
     if (!current()) return;
     drawn();

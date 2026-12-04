@@ -2,9 +2,23 @@
 // GPUI can't draw <foreignObject>, so labels must be plain SVG text (htmlLabels: false).
 // Uses a local mermaid-cli when installed, else mermaid.ink once the person agrees (the
 // diagram's source leaves this computer).
+import { randomUUID } from "crypto";
+import { mkdir, readdir, unlink, writeFile } from "fs/promises";
 import { exec, readTextFile, writeTextFile, appHome, settings, theme, checking } from "herdr";
 
 const DIR = "data/mermaid"; // under the app home but outside mods/, so writes never reload a mod
+
+let dirReady;
+function ensureDir() {
+  return dirReady ??= mkdir(`${appHome()}/${DIR}`, { recursive: true }).catch(e => { dirReady = null; throw e; });
+}
+
+let cachedFiles;
+async function knownCached() {
+  if (cachedFiles) return cachedFiles;
+  const names = await readdir(`${appHome()}/${DIR}`).catch(() => []);
+  return cachedFiles = new Set(names);
+}
 
 function hash(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
 function b64url(s) {
@@ -34,61 +48,99 @@ function sized(svgText) {
 // It draws in a headless Chrome; an npm install often skips downloading one, so it uses Google
 // Chrome when that's installed.
 const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-let cli;
-async function findCli() {
-  if (cli === undefined) {
+let cli, cliLookup;
+export function findCli() {
+  if (cli !== undefined) return Promise.resolve(cli);
+  return cliLookup ??= (async () => {
     const r = await exec("sh", ["-c", 'command -v mmdc || "${SHELL:-/bin/zsh}" -lic "command -v mmdc" 2>/dev/null | tail -n 1']).catch(() => null);
     const path = r?.stdout.trim() ?? "";
-    cli = null;
+    let found = null;
     if (path.startsWith("/")) {
-      cli = [path];
-      if ((await exec("test", ["-x", CHROME])).code === 0) {
+      found = [path];
+      if ((await exec("test", ["-x", CHROME]).catch(() => null))?.code === 0) {
+        await ensureDir();
         const cfg = `${appHome()}/${DIR}/puppeteer.json`, text = JSON.stringify({ executablePath: CHROME, headless: true });
         await writeTextFile(cfg, text, await readTextFile(cfg).catch(() => null)).catch(() => {});
-        cli.push("-p", cfg);
+        found.push("-p", cfg);
       }
     }
+    cli = found;
+    return cli;
+  })();
+}
+
+async function runMmdc(cmd, src, abs, cfg, signal) {
+  if (signal?.aborted) return null;
+  const pidFile = `${abs}.${randomUUID()}.pid`;
+  let running = true;
+  const killRunning = () => {
+    if (!running) return;
+    void exec("sh", ["-c", 'pid=$(cat "$1" 2>/dev/null); case $pid in ""|*[!0-9]*) ;; *) kill -TERM "$pid" 2>/dev/null ;; esac', "_", pidFile]).catch(() => {});
+  };
+  const unregister = signal?.onAbort?.(killRunning);
+  try {
+    // Write $$ before exec so close/navigation can terminate an in-flight mmdc by exact PID.
+    // Its own folder first on PATH: an nvm install runs with that node.
+    return await exec("sh", ["-c", 'printf "%s\\n" "$$" > "$1"; shift; PATH="${1%/*}:$PATH" exec "$@"',
+      "doc", pidFile, ...cmd, "-i", src, "-o", abs, "-c", cfg, "-b", "transparent"], { timeout: 90000 }).catch(() => null);
+  } finally {
+    running = false;
+    unregister?.();
+    await unlink(pidFile).catch(() => {});
   }
-  return cli;
 }
 
 /** { path, zoom, w, h } for image(), relative to the app home (zoom: the 4x copy), or null
  *  when it can't be drawn; "ask" when only mermaid.ink could draw it and `online` isn't true. */
-export async function diagram(code, online = false) {
-  if (checking()) return null;
+export async function diagram(code, online = false, { signal } = {}) {
+  if (checking() || signal?.aborted) return null;
   // Edge labels sit on the doc's background, opaque: mermaid's half-opaque default lets the
   // line show through the text, as if struck out.
   const config = { theme: settings().dark ? "dark" : "default", htmlLabels: false, flowchart: { htmlLabels: false }, sequence: { htmlLabels: false },
     themeVariables: { edgeLabelBackground: theme().background }, themeCSS: ".edgeLabel rect, .labelBkg { opacity: 1 !important; }" };
-  const id = hash(JSON.stringify([code, config])), rel = `${DIR}/${id}.svg`, abs = `${appHome()}/${rel}`;
-  const done = async text => {
-    const z = sized(text), zrel = `${DIR}/${id}@4.svg`;
-    if (!z) return { path: rel, zoom: rel, w: 800, h: 600 };
-    for (const [file, svg] of [[rel, z.one], [zrel, z.big]]) {
-      const old = await readTextFile(`${appHome()}/${file}`).catch(() => null);
+  const id = hash(JSON.stringify([code, config])), name = `${id}.svg`, zname = `${id}@4.svg`;
+  const rel = `${DIR}/${name}`, abs = `${appHome()}/${rel}`;
+  const known = await knownCached();
+  const done = async (text, fromCache = false) => {
+    const z = sized(text), zrel = `${DIR}/${zname}`;
+    if (!z) {
+      if (!fromCache) {
+        await ensureDir();
+        const old = known.has(name) ? await readTextFile(abs).catch(() => null) : null;
+        if (old !== text) await writeTextFile(abs, text, old).catch(() => {});
+        known.add(name);
+      }
+      return { path: rel, zoom: rel, w: 800, h: 600 };
+    }
+    if (fromCache && known.has(zname)) return { path: rel, zoom: zrel, w: z.w, h: z.h };
+    await ensureDir();
+    for (const [file, fname, svg] of [[rel, name, z.one], [zrel, zname, z.big]]) {
+      const old = known.has(fname) ? await readTextFile(`${appHome()}/${file}`).catch(() => null) : null;
       if (old !== svg) await writeTextFile(`${appHome()}/${file}`, svg, old).catch(() => {});
+      known.add(fname);
     }
     return { path: rel, zoom: zrel, w: z.w, h: z.h };
   };
-  const cached = await readTextFile(abs).catch(() => null);
-  if (isSvg(cached)) return done(cached);
-  await exec("mkdir", ["-p", `${appHome()}/${DIR}`]);
-  let svgText = null;
+  if (known.has(name)) {
+    const cached = await readTextFile(abs).catch(() => null);
+    if (isSvg(cached)) return done(cached, true);
+  }
   const cmd = await findCli();
+  if (signal?.aborted) return null;
+  if (!cmd && !online) return "ask";
+  let svgText = null;
   if (cmd) {
+    await ensureDir();
     const src = `${abs}.mmd`, cfg = `${abs}.json`;
-    await writeTextFile(src, code, await readTextFile(src).catch(() => null));
-    await writeTextFile(cfg, JSON.stringify(config), await readTextFile(cfg).catch(() => null));
-    // Its own folder first on PATH: an nvm install runs with that node.
-    const r = await exec("sh", ["-c", 'PATH="${1%/*}:$PATH" exec "$@"', "doc", ...cmd, "-i", src, "-o", abs, "-c", cfg, "-b", "transparent"], { timeout: 90000 }).catch(() => null);
+    await writeFile(src, code);
+    await writeFile(cfg, JSON.stringify(config));
+    const r = await runMmdc(cmd, src, abs, cfg, signal);
+    if (signal?.aborted) return null;
     if (r?.code === 0) svgText = await readTextFile(abs).catch(() => null);
-  } else if (!online) {
-    return "ask";
   } else {
     const res = await fetch(`https://mermaid.ink/svg/${b64url(JSON.stringify({ code, mermaid: config }))}`).catch(() => null);
     svgText = res?.ok ? await res.text() : null;
   }
-  if (!isSvg(svgText)) return null;
-  await writeTextFile(abs, svgText, await readTextFile(abs).catch(() => null)).catch(() => {});
+  if (signal?.aborted || !isSvg(svgText)) return null;
   return done(svgText);
 }

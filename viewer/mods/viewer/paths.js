@@ -3,6 +3,7 @@
 import { exec, home, watchFolder } from "herdr";
 
 export const DOC = /\.(md|mdx|markdown)$/i;
+export const previewable = file => DOC.test(file) || /\.(csv|tsv|mmd)$/i.test(file);
 export const PAGE = /\.html?$/i;
 export const IMG = /\.(png|jpe?g|gif|webp|bmp|ico|svg)$/i;
 export const PDF = /\.pdf$/i;
@@ -58,22 +59,105 @@ export async function list(dir, on) {
   return out.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
 }
 
-/** This computer: `act(changed, cx)` on changes to a folder's direct children (or the folder),
- *  while `still()` holds. macOS watches recursively, so deeper changes are skipped. */
-export function watchChildren(dir, still, act, cx) {
-  let watch = null, live = true;
-  cx.spawn(async cx => {
-    try {
-      while (live && still()) {
-        const changed = await (watch = watchFolder(dir));
-        if (!live || !still()) return;
-        // Reclaimed while idle (Herdr has 64 watches): catch up on what was missed, then wait
-        // before watching again, so two reclaimed watches can't keep evicting each other.
-        if (!changed.length) { await act([dir], cx); await cx.sleep(10000); continue; }
-        const near = changed.filter(c => c === dir || dirname(c) === dir);
-        if (near.length) await act(near, cx);
+/** One remote round trip for all the paths a visible viewer is checking. */
+export async function remoteStamps(paths, on) {
+  const script = `import json, os, sys
+def stamp(path):
+    try:
+        s = os.stat(path)
+        return f"{s.st_size}:{s.st_mtime_ns}"
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+print(json.dumps([stamp(p) for p in sys.argv[1:]]))`;
+  const r = await exec("python3", ["-c", script, ...paths], { on });
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot stat remote path");
+  return JSON.parse(r.stdout);
+}
+
+export function layoutNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = layoutNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+// Leave headroom for other mods and Herdr's own panels. Over-budget or rejected
+// watches catch up slowly instead of repeatedly reclaiming each other's slots.
+const WATCH_BUDGET = 48;
+const watches = new Map();
+const pendingWatches = new Set();
+
+async function watchFrom(entry, owner, cx, catchUp) {
+  const { dir, listeners } = entry;
+  const current = () => entry.owner === owner;
+  const publish = paths => {
+    let entries;
+    const listing = () => entries ??= list(dir, null);
+    for (const listener of listeners) listener.act(paths, listener.cx, listing);
+  };
+  try {
+    while (current()) {
+      let changed = [];
+      if (pendingWatches.size < WATCH_BUDGET) {
+        let watch;
+        try { watch = entry.watch = watchFolder(dir); }
+        catch { /* Large trees can exceed the host's watch limit. */ }
+        if (watch) {
+          pendingWatches.add(watch);
+          let settled = false;
+          try {
+            if (catchUp) publish([dir]);
+            changed = await watch.catch(() => []);
+            settled = true;
+          } finally {
+            if (!settled) watch.cancel();
+            pendingWatches.delete(watch);
+            if (entry.watch === watch) entry.watch = null;
+          }
+        }
       }
-    } catch { /* watch limit reached: shown as last read */ }
-  });
-  return { cancel() { live = false; watch?.cancel(); } };
+      if (!current()) return;
+      // macOS watches recursively; only the listed folder and its direct children matter.
+      const near = changed.length ? changed.filter(c => c === dir || dirname(c) === dir) : [dir];
+      if (near.length) publish(near);
+      catchUp = !changed.length;
+      if (catchUp) await cx.sleep(10000);
+    }
+  } finally {
+    if (entry.owner === owner) {
+      entry.owner = null;
+      entry.watch = null;
+    }
+  }
+}
+
+/** Subscribe with the view's retained init context. Call pulse from that view
+ *  if the watch needs to move to a new owner after a close. */
+export function watchChildren(dir, act, cx) {
+  let entry = watches.get(dir);
+  if (!entry) watches.set(dir, entry = { dir, listeners: new Set(), watch: null, owner: null });
+  const listener = { act, cx };
+  const pulse = cx => {
+    if (entry.owner || !entry.listeners.has(listener)) return;
+    entry.owner = listener;
+    const catchUp = Boolean(entry.started);
+    entry.started = true;
+    cx.spawn(cx => watchFrom(entry, listener, cx, catchUp));
+  };
+  entry.listeners.add(listener);
+  pulse(cx);
+  return { pulse, cancel() {
+    if (!entry.listeners.delete(listener)) return;
+    if (entry.owner === listener) {
+      entry.owner = null;
+      if (entry.watch) {
+        pendingWatches.delete(entry.watch);
+        entry.watch.cancel();
+        entry.watch = null;
+      }
+    }
+    if (!entry.listeners.size) watches.delete(dir);
+  } };
 }

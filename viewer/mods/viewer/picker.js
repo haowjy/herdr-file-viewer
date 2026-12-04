@@ -1,9 +1,7 @@
 // The open popup: docs, pages and localhost URLs the focused terminal printed, newest first.
-// Agents hard-wrap long paths across lines, so the scan also tries each line joined to the
-// next, then keeps only paths that exist on the terminal's machine.
-import { View, div, svg } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { focused, panes, spaces, hc, exec, theme, checking, closeOverlay, setShared } from "herdr";
+import { focused, panes, spaces, hc, exec, theme, checking, closeOverlay, setShared, terminalRows } from "herdr";
 import { PAGE, basename, dirname, normalize, expand, homeOf, where } from "./paths.js";
 import { openAny, openDoc, OPEN_HERE } from "./pages.js";
 import { runningRows } from "./serving.js";
@@ -11,10 +9,43 @@ import { iconFor } from "./ui.js";
 
 const PATH = /(?:~|\.{0,2})?\/?[\w@.+~-]+(?:\/[\w@.+-]+)*\.(?:md|mdx|markdown|html?)(?![\w/])/gi;
 const URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?![:\w<])[^\s)"'<>\]]*/gi; // not "localhost:<port>"
+const SCROLLBACK_ROWS = 3000;
+
+async function printedLines(terminal, cx) {
+  const view = terminalRows(terminal, 0, 0);
+  if (view) {
+    const lines = [];
+    let line = "";
+    for (let from = Math.max(0, view.total - SCROLLBACK_ROWS); from < view.total; from += 128) {
+      const chunk = terminalRows(terminal, from, Math.min(128, view.total - from));
+      if (!chunk) return readTerminal(terminal);
+      for (const { cells, wrapped } of chunk.rows) {
+        // Empty grid padding isn't text. The API already omits wide-character spacers.
+        let end = cells.length;
+        while (end > 0 && !cells[end - 1].text) end--;
+        const row = new Array(end);
+        for (let i = 0; i < end; i++) row[i] = cells[i].text || " ";
+        line += row.join("");
+        if (!wrapped) { lines.push(line); line = ""; }
+      }
+      // Cell materialization runs on the UI thread; let the popup paint between chunks.
+      if (from + 128 < view.total) await cx.sleep(1);
+    }
+    if (line) lines.push(line);
+    return lines;
+  }
+  return readTerminal(terminal);
+}
+
+async function readTerminal(terminal) {
+  const r = await hc(["read", terminal, "--lines", String(SCROLLBACK_ROWS), "--json"]);
+  if (r.code !== 0) throw new Error("Couldn't read the terminal");
+  return JSON.parse(r.stdout).text.split("\n");
+}
 
 // Keep newest occurrences first without sorting terminal scrollback in QuickJS.
-async function candidates(text, cx) {
-  const lines = text.split("\n"), seen = new Set();
+async function candidates(lines, cx) {
+  const seen = new Set();
   let budget = 16000; // apply the argv budget here, so QuickJS never holds unusable candidates
   const clean = line => line.trim().replace(/^[•●*>-]\s*/, "");
   const add = s => {
@@ -22,6 +53,9 @@ async function candidates(text, cx) {
     budget -= s.length + 1;
     if (budget >= 0) seen.add(s);
   };
+  // Soft wraps are already rejoined from `wrapped`, but agents' TUIs hard-wrap long paths
+  // with real line breaks, so also try each line joined to the next few; joins that name
+  // no file are dropped by the existence check.
   for (let i = lines.length - 1; i >= 0; i--) {
     const forms = [clean(lines[i])];
     for (let j = i + 1; j < Math.min(i + 4, lines.length) && /[\w./~-]$/.test(forms.at(-1)); j++) {
@@ -29,14 +63,13 @@ async function candidates(text, cx) {
       if (!next) break;
       forms.push(forms.at(-1) + next.replace(/^\(/, ""));
     }
-    const urls = [...forms[0].matchAll(URL)].map(m => m[0].replace(/[.,;:]+$/, ""));
     // Only a join that continues a URL invents a path; a separate wrapped path on the same
     // line is still real and must be recovered.
     const joinsUrl = /^https?:/i.test(forms[0].split(/\s+/).at(-1) ?? "");
     for (let k = 0; k < forms.length; k++) {
-      if (k === 0 || !joinsUrl) for (const m of forms[k].matchAll(PATH)) add(m[0]);
+      if ((k === 0 || !joinsUrl) && forms[k].includes(".")) for (const m of forms[k].matchAll(PATH)) add(m[0]);
     }
-    for (const url of urls) add(url);
+    for (const m of forms[0].matchAll(URL)) add(m[0].replace(/[.,;:]+$/, ""));
     if (seen.size >= 1000 || budget < 0) break;
     if (i % 150 === 0) await cx.sleep(0);
   }
@@ -45,9 +78,11 @@ async function candidates(text, cx) {
 
 // The same argv-only helper runs here or on the terminal's machine. Store the full
 // index there; only a bounded page crosses exec's stdout limit into QuickJS.
-const PICKER = String.raw`import heapq
+const PICKER = String.raw`import hashlib
+import heapq
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -120,34 +155,50 @@ def shallow_paths(root, failed):
 def build(roots):
     cache = os.path.join(os.path.expanduser("~"), ".cache", "herdr-viewer", "picker")
     os.makedirs(cache, mode=0o700, exist_ok=True)
-    # The overlay can be dismissed by Herdr without calling JS.
+    now = time.time()
+    # The overlay can be dismissed without calling JS. All completed files
+    # are reusable indexes; interrupted builds age out with them.
     with os.scandir(cache) as entries:
         for entry in entries:
+            if not entry.name.startswith("index-"):
+                continue
             try:
-                if entry.name.startswith("index-") and entry.stat().st_mtime < time.time() - 86400:
+                st = entry.stat()
+                if max(st.st_atime, st.st_mtime) < now - 600:
                     os.unlink(entry.path)
             except FileNotFoundError:
                 pass
 
     partial = False
+    focus = roots[0] if roots else ""
+    work = os.path.expanduser("~/.meridian/git")
+    try:
+        with os.scandir(work) as entries:
+            roots.extend(sorted(e.path for e in entries if e.is_dir()))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        partial = True
+    roots = list(dict.fromkeys(os.path.abspath(os.path.expanduser(root)) for root in roots))
+    key = hashlib.sha256(json.dumps([focus, roots, partial]).encode()).hexdigest()
+    path = os.path.join(cache, "index-v1-" + key)
+    try:
+        with open(path, "rb") as index:
+            if os.fstat(index.fileno()).st_mtime >= now - 60:
+                header = index.readline()
+                reply([path, json.loads(header[1:])], header[:1] == b"1")
+                return
+    except (FileNotFoundError, ValueError):
+        pass
 
     def failed(_):
         nonlocal partial
         partial = True
 
     def paths():
-        work = os.path.expanduser("~/.meridian/git")
-        try:
-            with os.scandir(work) as entries:
-                roots.extend(e.path for e in entries if e.is_dir())
-        except FileNotFoundError:
-            pass
-        except OSError as error:
-            failed(error)
         visited = set()
-        for root in dict.fromkeys(roots):
+        for root in roots:
             try:
-                root = os.path.abspath(os.path.expanduser(root))
                 try:
                     top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"],
                                                   cwd=root, stderr=subprocess.DEVNULL)
@@ -162,8 +213,11 @@ def build(roots):
                 failed(error)
 
     size, seen = 0, set()
-    with tempfile.NamedTemporaryFile(dir=cache, prefix="index-", delete=False) as index:
-        # Stop consuming git/find output at a complete record, not a stdout byte limit.
+    focus = project_root(focus) if focus else ""
+    # Herdr may kill this process on dismiss. Spool the long part of the
+    # build in an anonymous file; name a staging file only to publish it.
+    with tempfile.TemporaryFile(dir=cache) as index:
+        index.write(b"0" + json.dumps(focus).encode() + b"\n")
         stream = paths()
         try:
             for root, rel in stream:
@@ -179,7 +233,21 @@ def build(roots):
                 index.write(record)
         finally:
             stream.close()
-    reply([index.name, project_root(roots[0]) if roots else ""], partial)
+        if partial:
+            index.seek(0)
+            index.write(b"1")
+        index.seek(0)
+        name = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=cache, prefix="index-tmp-", delete=False) as staging:
+                name = staging.name
+                shutil.copyfileobj(index, staging)
+            os.replace(name, path)
+            name = None
+        finally:
+            if name:
+                os.unlink(name)
+    reply([path, focus], partial)
 
 
 # Rank against the same root the index enumerates, not the pane's subdirectory.
@@ -253,6 +321,7 @@ def search(index, query, focus, printed):
         unindexed = set(printed)
         if index:
             with open(index, "rb") as records:
+                records.readline()
                 for target in nul_records(records):
                     unindexed.discard(target)
                     score = rank(target)
@@ -308,7 +377,7 @@ async function pickerExec(on, action, ...args) {
 
 const targetRows = paths => paths.map(target => ({ target }));
 
-export default class Picker extends View {
+export default class Picker {
   init(p = {}, cx) {
     this.overlay = p.overlay;
     // The focused terminal's machine and folder; without one (a doc pane focused), the space's.
@@ -335,9 +404,7 @@ export default class Picker extends View {
 
     if (terminal) cx.spawn(async cx => {
       try {
-        const r = await hc(["read", terminal, "--lines", "3000", "--json"]);
-        if (r.code !== 0) throw new Error("Couldn't read the terminal");
-        const matches = await candidates(JSON.parse(r.stdout).text, cx);
+        const matches = await candidates(await printedLines(terminal, cx), cx);
         const targets = new Set(), home = await homeOf(this.on).catch(() => null);
         let budget = 16_000; // at most 48 KiB of argv data, including terminators
         for (const s of matches) {
@@ -370,7 +437,7 @@ export default class Picker extends View {
         const { rows: [path, projectRoot], partial } = await pickerExec(this.on, "build", ...roots);
         if (!path) throw new Error("Missing index path");
         this.index = { path, partial, focus: projectRoot || this.focus };
-        if (this.closed) { this.discardIndex(); return; }
+        if (this.closed) return;
       } catch {
         this.index = { path: "", partial: true, focus: this.focus };
       }
@@ -431,15 +498,10 @@ export default class Picker extends View {
     });
   }
 
-  discardIndex() {
-    if (this.index?.path) exec("rm", ["-f", "--", this.index.path], { on: this.on }).catch(() => {});
-  }
-
   close() {
     if (this.closed) return;
     this.closed = true;
     this.queryId++;
-    this.discardIndex();
     closeOverlay(this.overlay);
   }
 

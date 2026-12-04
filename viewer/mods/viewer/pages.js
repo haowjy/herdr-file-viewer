@@ -20,6 +20,8 @@ const ROOTS = ".cache/herdr-viewer/roots"; // under that machine's home: the fol
 
 /** Shared channel from Cmd-O to the Viewer it was opened over: navigate in place. */
 export const OPEN_HERE = "viewer.open-here";
+/** globalThis mailbox from viewer-files to the panel Viewer (`files-doc`): open inside the panel. */
+export const OPEN_PANEL = "viewer.open-panel";
 
 // Allow a page's git repo (else its folder): the person is opening it. Never a whole home
 // folder or `/`: that would hand out every web-typed file there (a ~/Documents/tax.csv).
@@ -29,10 +31,11 @@ f="$HOME/$2"; mkdir -p "$(dirname "$f")"; grep -qxF "$r" "$f" 2>/dev/null || pri
 
 /** A doc, or a folder (`dir`: its list, and its README if any). place: split (beside the
  *  focused pane, in this tab; the default) or tab (a tab of its own). */
-export function openDoc(path, on, place = "split", dir = false) {
+export function openDoc(path, on, place = "split", dir = false, { line, pane } = {}) {
   const props = { [dir ? "dir" : "file"]: path, on: on ?? null };
+  if (line != null) props.line = line;
   if (place === "tab") run("tab.new", { name: basename(path), space: spaces().find(s => s.active)?.id, mod: "viewer", props });
-  else run("pane.split", { direction: "right", mod: "viewer", props });
+  else run("pane.split", { direction: "right", ...(pane ? { pane } : {}), mod: "viewer", props });
 }
 
 /** What this mod runs, live: { kind, address, on, port (on that machine), local (a tunnel's port here) }.
