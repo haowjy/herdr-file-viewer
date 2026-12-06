@@ -76,7 +76,7 @@ By hand:
 ## Privacy notes
 
 - Mermaid diagrams use a local `mmdc` when available. Otherwise the mod asks before sending a diagram's source to mermaid.ink; "Show source" keeps it local.
-- HTML pages on another machine are served by a localhost-only Python server and reached over an ssh tunnel. It serves only web file types under folders you opened a page from.
+- HTML pages on another machine are served by a localhost-only Python server and reached over an ssh tunnel. It serves only web file types under folders you opened a page from. The server stops after an hour without requests, and each tunnel (also those Cmd-O opens for a localhost URL) after an hour without traffic; opening the page or URL again starts them anew.
 
 ## License
 

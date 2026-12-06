@@ -1,7 +1,8 @@
-# The page server pages.js starts on another machine: python3 -u server.py <allowed-folders file>.
+# The page server pages.js starts on another machine: python3 -u server.py <allowed-folders file> <idle seconds>.
 # Read pages.js for what it serves and why.
 import http.server, os, sys
 ROOTS = os.path.expanduser(sys.argv[1])
+IDLE = float(sys.argv[2])
 os.makedirs(os.path.dirname(ROOTS), exist_ok=True)
 open(ROOTS, "w").close()  # a new server starts with no folders allowed
 WEB = {".html",".htm",".css",".js",".mjs",".map",".json",".svg",".png",".jpg",".jpeg",".gif",".webp",".avif",".ico",
@@ -29,6 +30,11 @@ class Pages(http.server.SimpleHTTPRequestHandler):
             self.send_error(403, "Only web files are served"); return None
         return super().send_head()
     def log_message(self, *args): pass
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *a, **k: Pages(*a, directory="/", **k))
+class Server(http.server.ThreadingHTTPServer):
+    timeout = IDLE  # handle_request waits this long for a connection, asleep in select
+    idle = False
+    def handle_timeout(self): self.idle = True
+server = Server(("127.0.0.1", 0), lambda *a, **k: Pages(*a, directory="/", **k))
 print("port", server.server_address[1], flush=True)
-server.serve_forever()
+while not server.idle:
+    server.handle_request()
