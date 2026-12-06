@@ -19,10 +19,16 @@ LIMITS = {
     True: (512, 3),    # remote (~7 MB/s measured; 3 MiB/s leaves >2x margin)
 }
 
-CLEAN = """
-import os, shutil, sys, time
+# Stage beside the destination, then publish a complete file under an unused name.
+# Checking the byte count also catches an interrupted stdin stream from hc. First clear
+# staging folders that earlier pastes abandoned over an hour ago.
+RECEIVE = """
+from contextlib import nullcontext
+import errno, os, shutil, sys, tempfile, time
+
+directory, name, size, mode, *staged = sys.argv[1:]
 before = time.time() - 3600
-with os.scandir(sys.argv[1]) as entries:
+with os.scandir(directory) as entries:
     for entry in entries:
         if not entry.name.startswith(".viewer-paste-") or not entry.is_dir(follow_symlinks=False):
             continue
@@ -32,15 +38,6 @@ with os.scandir(sys.argv[1]) as entries:
                 shutil.rmtree(entry.path)
         except FileNotFoundError:
             pass
-"""
-
-# Stage beside the destination, then publish a complete file under an unused name.
-# Checking the byte count also catches an interrupted stdin stream from hc.
-RECEIVE = """
-from contextlib import nullcontext
-import errno, os, shutil, sys, tempfile
-
-directory, name, size, mode, *staged = sys.argv[1:]
 mask = os.umask(0)
 os.umask(mask)
 mode = int(mode) if mode else 0o666 & ~mask
@@ -213,7 +210,6 @@ def paste(directory, machine, allow_files):
     names = []
     try:
         prepare = time.monotonic() + 45
-        run(["python3", "-c", CLEAN, directory], machine=machine, deadline=prepare)
         with tempfile.TemporaryDirectory(prefix="viewer-clipboard-") as work:
             tmp = Path(work) / datetime.datetime.now().strftime("image-%Y%m%d-%H%M%S.png")
             files = clipboard(tmp, allow_files, prepare)
