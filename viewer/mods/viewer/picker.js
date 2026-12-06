@@ -233,6 +233,10 @@ def build(folders, extra, skip):
         nonlocal partial
         partial = True
 
+    # A whole home folder or disk is never a root (a space opened at ~ is common): walking it
+    # reads Desktop, Documents and Library, which is slow and makes macOS ask for each.
+    whole = {"/", os.path.realpath(os.path.expanduser("~"))}
+
     def paths():
         visited = set()
         for root in roots:
@@ -241,6 +245,8 @@ def build(folders, extra, skip):
                     continue
                 top = toplevel(root)
                 root, git = top or root, bool(top)
+                if os.path.realpath(root) in whole:
+                    continue
                 if root not in visited:
                     visited.add(root)
                     yield from ((root, rel) for rel in
