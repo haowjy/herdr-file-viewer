@@ -13,10 +13,6 @@ export default class DocWindow {
     this.big = Boolean(p.big);
     this.key = "viewer-doc";
     this.frame = popoutSize(this.key);
-    this.resizeProps = () => {
-      const visit = this.doc.visit;
-      return { docWindow: true, file: visit?.file, on: visit?.on ?? this.doc.on ?? null, mode: visit?.mode ?? null };
-    };
     this.doc = new Viewer();
     this.doc.init({
       header: (visit, t, mark) => this.header(visit, t, mark),

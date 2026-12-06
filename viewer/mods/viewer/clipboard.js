@@ -26,9 +26,9 @@ export async function pasteInto(dir, on, files = false) {
   } finally { closeOverlay(progress); }
 }
 
-export async function pasteImage(editor, dir, current) {
+export async function pasteImage(editor, dir, current, on = null) {
   const value = editor.value(), range = editor.selected_range();
-  const [name] = await pasteInto(await dir, null);
+  const [name] = await pasteInto(await dir, on);
   if (!name) return;
   if (!current()) {
     notify({ title: "Image saved without a link", body: `${await dir}/${name}` });

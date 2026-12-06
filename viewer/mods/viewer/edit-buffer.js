@@ -29,6 +29,69 @@ async function readErrorFor(error, path, on) {
   return { text: `Can't read file: ${message(error)}`, tooLarge: false };
 }
 
+// Herdr writes only local files. Elsewhere, compare and replace on that machine,
+// sending the text through hc's stdin so size isn't bound by argv limits.
+const REMOTE_WRITE = `import json, os, sys, tempfile
+path = os.path.realpath(sys.argv[1])
+data = json.loads(sys.stdin.buffer.read())
+try:
+    with open(path, encoding="utf-8", newline="") as f:
+        current = f.read()
+except FileNotFoundError:
+    current = None
+if current != data["expected"]:
+    sys.exit("The file changed outside Herdr.")
+try:
+    mode = os.stat(path).st_mode & 0o7777
+except FileNotFoundError:
+    umask = os.umask(0)
+    os.umask(umask)
+    mode = 0o666 & ~umask
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".herdr-save-")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+        f.write(data["text"])
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, mode)
+    if current is None:
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            sys.exit("The file changed outside Herdr.")
+        os.unlink(tmp)
+    else:
+        os.replace(tmp, path)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    raise`;
+
+// hc reports its own failures as JSON on stderr; the script's are its last line.
+function hcError(stderr) {
+  const last = stderr.trim().split("\n").at(-1) ?? "";
+  try { return JSON.parse(last)?.error?.message ?? last; } catch { return last; }
+}
+
+/** writeTextFile that also writes on another machine (on: its name). */
+export async function writeFileOn(path, text, expected, on) {
+  if (!on) return writeTextFile(path, text, expected);
+  const payload = `${await backupDir("saves")}/${randomUUID()}.json`;
+  await writeTextFile(payload, JSON.stringify({ expected, text }), null);
+  try {
+    const r = await exec("sh", ["-c", 'hc exec --on "$1" --timeout 60 -i -- python3 -c "$2" "$3" < "$4"',
+      "save", on, REMOTE_WRITE, path, payload], { timeout: 70000 });
+    if (r.code === 0) return;
+    const error = new Error(hcError(r.stderr) || `Couldn't save on ${on}`);
+    // A dropped link or timeout can land after the replace; if the file already holds
+    // this text, the save happened, so don't leave the next save to report a conflict.
+    if (!staleWrite(error) && await readTextFile(path, { on }).then(now => now === text, () => false)) return;
+    throw error;
+  } finally { await unlink(payload).catch(() => {}); }
+}
+
 async function backupDir(name) {
   const dir = `${appHome()}/data/${name}`;
   if (!await exists(dir)) {
@@ -185,15 +248,15 @@ export class SavedFile {
     this.#views.delete(view);
     if (!this.#views.size) this.#cancelTimers();
     return this.#queue(async () => {
-      if (this.on || (this.#removed && buffers.get(this.key) !== this)) return;
+      if (this.#removed && buffers.get(this.key) !== this) return;
       if (!this.loaded) return;
       if (this.#views.size) this.syncEditors();
       await this.#keepDraft();
     });
   }
 
-  static trash(path, action) {
-    const file = SavedFile.#file(path);
+  static trash(path, action, on = null) {
+    const file = SavedFile.#file(path, on);
     return file.#queue(async () => {
       await action();
       file.#capture();
@@ -214,8 +277,8 @@ export class SavedFile {
     });
   }
 
-  static rename(path, next, action) {
-    const from = SavedFile.#file(path), to = SavedFile.#file(next);
+  static rename(path, next, action, on = null) {
+    const from = SavedFile.#file(path, on), to = SavedFile.#file(next, on);
     return SavedFile.#serialize([from, to], async () => {
       const draft = await from.#getDraft(), displaced = await to.#getDraft();
       await action();
@@ -300,7 +363,6 @@ export class SavedFile {
   }
 
   checkpoint() {
-    if (this.on) return;
     return this.#queue(async () => { if (this.loaded) await this.#keepDraft(); });
   }
 
@@ -312,7 +374,7 @@ export class SavedFile {
       try {
         text = await readTextFile(this.path, { on: this.on });
         if (text?.includes("\0")) error = "Not a text file";
-        if (!error && this.#baseline === undefined && !this.on) {
+        if (!error && this.#baseline === undefined) {
           const draft = await this.#getDraft();
           if (draft?.text === text) await this.#removeDraft();
           if (this.#draft) {
@@ -376,7 +438,6 @@ export class SavedFile {
   }
 
   flush({ overwrite = false } = {}) {
-    if (this.on) return;
     this.#saving++;
     return this.#queue(async () => {
       try {
@@ -386,8 +447,8 @@ export class SavedFile {
         if (this.conflict && !overwrite) return;
         const text = this.value;
         await this.prepareWrite?.();
-        const expected = overwrite ? await readTextFile(this.path) : this.#baseline;
-        await writeTextFile(this.path, text, expected);
+        const expected = overwrite ? await readTextFile(this.path, { on: this.on }) : this.#baseline;
+        await writeFileOn(this.path, text, expected, this.on);
         this.#baseline = text;
         this.#checkDirty();
         this.conflict = false;

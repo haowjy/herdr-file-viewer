@@ -1,24 +1,51 @@
-import { exists, mkdir, readdir } from "fs/promises";
-import { appHome, exec, readTextFile, window, writeTextFile } from "herdr";
+import { appHome, exec, window } from "herdr";
+import { homeOf } from "./paths.js";
 
-const notesDir = () => `${appHome()}/data/notes`;
+// Notes live on the space's machine, one folder per space, so every Herdr app
+// that shows the space (here, or that machine's own) reads the same files.
+// Another machine reports the space as "<machine>/<id>"; that machine knows it as <id>.
+const localId = space => space.machine && space.id.startsWith(`${space.machine}/`) ? space.id.slice(space.machine.length + 1) : space.id;
+const notesRoot = async on => on ? `${await homeOf(on)}/.config/herdr-app/data/notes` : `${appHome()}/data/notes`;
+
+const FIND = `import os, sys
+root, suffix = sys.argv[1:]
+try:
+    names = [e.name for e in os.scandir(root) if e.is_dir(follow_symlinks=False) and e.name.endswith(suffix)]
+except FileNotFoundError:
+    names = []
+print(sorted(names)[0] if names else "")`;
 
 export async function noteFolder(space) {
-  const root = notesDir();
-  const suffix = `-${encodeURIComponent(space.id)}`;
+  const on = space.machine ?? null, root = await notesRoot(on);
+  const suffix = `-${encodeURIComponent(localId(space))}`;
   const slug = space.name.replace(/[\/\\:*?"<>|\x00-\x1f\x7f]/g, "-").trim().replace(/^\.+$/, "").slice(0, 50) || "space";
-  const entries = await exists(root) ? await readdir(root, { withFileTypes: true }) : [];
-  const found = entries.find(entry => entry.isDirectory() && entry.name.endsWith(suffix));
-  return `${root}/${found?.name ?? slug + suffix}`;
+  const r = await exec("python3", ["-c", FIND, root, suffix], { on });
+  if (r.code !== 0) throw new Error(r.stderr.trim() || `Couldn't look for notes${on ? ` on ${on}` : ""}`);
+  return `${root}/${r.stdout.trim() || slug + suffix}`;
 }
 
-export async function prepareNoteFolder(dir, { id, name, machine, folder }) {
-  const meta = JSON.stringify({ id, name, machine, folder }, null, 2) + "\n";
-  await mkdir(dir, { recursive: true });
-  const path = `${dir}/space.json`, saved = await readTextFile(path);
-  if (saved === meta) return;
-  try { await writeTextFile(path, meta, saved); }
-  catch (e) { if (await readTextFile(path) !== meta) throw e; }
+// space.json is written as that machine sees the space, so its own Herdr app agrees.
+const META = `import os, sys, tempfile
+folder, meta = sys.argv[1:]
+os.makedirs(folder, exist_ok=True)
+path = os.path.join(folder, "space.json")
+try:
+    with open(path, encoding="utf-8") as f:
+        if f.read() == meta:
+            sys.exit()
+except FileNotFoundError:
+    pass
+fd, tmp = tempfile.mkstemp(dir=folder, prefix=".space-")
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    f.write(meta)
+os.chmod(tmp, 0o644)
+os.replace(tmp, path)`;
+
+export async function prepareNoteFolder(dir, space) {
+  const meta = JSON.stringify({ id: localId(space), name: space.name, machine: null, folder: space.folder }, null, 2) + "\n";
+  const on = space.machine ?? null;
+  const r = await exec("python3", ["-c", META, dir, meta], { on });
+  if (r.code !== 0) throw new Error(r.stderr.trim() || `Couldn't create ${dir}${on ? ` on ${on}` : ""}`);
 }
 
 export const noteName = file => file.slice(0, -3);
@@ -65,40 +92,51 @@ with entries:
 rows.sort(key=lambda row: (-row[1], row[0].casefold(), row[0]))
 print(json.dumps([[name, ns // 1000000, first] for name, ns, first in rows]))`;
 
-async function catalog(dir, mode, query = "") {
-  const result = await exec("python3", ["-c", CATALOG, dir, mode, query]);
+async function catalog(dir, on, mode, query = "") {
+  const result = await exec("python3", ["-c", CATALOG, dir, mode, query], { on });
   if (result.code !== 0) throw new Error(result.stderr.trim() || "Couldn't read notes");
   return JSON.parse(result.stdout).filter(([file]) => noteFile(file));
 }
 
-export const noteEntries = dir => catalog(dir, "names");
+export const noteEntries = (dir, on) => catalog(dir, on, "names");
 
-export async function noteRows(dir) {
-  const rows = await catalog(dir, "list");
+export async function noteRows(dir, on) {
+  const rows = await catalog(dir, on, "list");
   return rows.map(([file, modified, first]) => ({
     file, name: noteName(file), nameKey: noteName(file).toLowerCase(),
     detail: first.trimStart().replace(/^#{1,6}\s+/, "").trim().slice(0, 160) || `Edited ${new Date(modified).toLocaleDateString()}`,
   }));
 }
 
-export async function searchNotes(dir, query) {
-  return new Set((await catalog(dir, "search", query)).map(([file]) => file));
+export async function searchNotes(dir, query, on) {
+  return new Set((await catalog(dir, on, "search", query)).map(([file]) => file));
 }
 
-export async function createNote(dir, requested) {
-  for (let i = 1; ; i++) {
-    const file = requested ?? (i === 1 ? "untitled.md" : `untitled-${i}.md`);
-    const path = `${dir}/${file}`;
-    if (!noteFile(file)) throw new Error("Use a file name without slashes or line breaks");
-    if (!await exists(path)) {
-      try { await writeTextFile(path, "", null); return file; }
-      catch (e) { if (!await exists(path)) throw e; }
-    }
-    if (requested != null) {
-      if ((await noteEntries(dir)).some(([existing]) => existing === file)) return file;
-      throw new Error(`${file} is not a regular file`);
-    }
-  }
+// Claim the requested name, or the first free untitled name; never replace a file.
+const CREATE = `import os, stat, sys
+folder, requested = sys.argv[1:]
+i = 1
+while True:
+    name = requested or ("untitled.md" if i == 1 else f"untitled-{i}.md")
+    path = os.path.join(folder, name)
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+        break
+    except FileExistsError:
+        if requested:
+            if not stat.S_ISREG(os.lstat(path).st_mode):
+                sys.exit(f"{name} is not a regular file")
+            break
+        i += 1
+    except OSError as error:
+        sys.exit(error.strerror)
+print(name)`;
+
+export async function createNote(dir, requested, on) {
+  if (requested != null && !noteFile(requested)) throw new Error("Use a file name without slashes or line breaks");
+  const result = await exec("python3", ["-c", CREATE, dir, requested ?? ""], { on });
+  if (result.code !== 0) throw new Error(result.stderr.trim() || "Couldn’t create note.");
+  return result.stdout.trim();
 }
 
 
@@ -128,12 +166,25 @@ except FileExistsError:
 except OSError as error:
     sys.exit(error.strerror)`;
 
-export async function renameNote(oldPath, newPath, virtual) {
-  const result = await exec("python3", ["-c", RENAME, oldPath, newPath, String(virtual)]);
+export async function renameNote(oldPath, newPath, virtual, on) {
+  const result = await exec("python3", ["-c", RENAME, oldPath, newPath, String(virtual)], { on });
   if (result.code !== 0) throw new Error(result.stderr.trim() || "Couldn’t rename note.");
 }
 
-export async function trashNote(path) {
+// Another machine's Trash isn't reachable over hc (no Finder, no session bus),
+// so a note there is deleted outright; the confirm says so.
+const DELETE = `import os, sys
+try:
+    os.unlink(sys.argv[1])
+except OSError as error:
+    sys.exit(error.strerror)`;
+
+export async function trashNote(path, on) {
+  if (on) {
+    const r = await exec("python3", ["-c", DELETE, path], { on });
+    if (r.code !== 0) throw new Error(r.stderr.trim() || `Couldn’t delete note on ${on}.`);
+    return;
+  }
   const result = window()?.platform === "macos"
     ? await exec("osascript", ["-e", "on run argv", "-e", 'tell application "Finder" to delete (POSIX file (item 1 of argv) as alias)', "-e", "end run", path])
     : await exec("gio", ["trash", "--", path]);

@@ -45,6 +45,6 @@ Three small clones of Herdr's own panels, plus a cloned layout that uses them. T
 - After switching to `dock-main`, the `+` menu shows Doc… and opens a blank viewer in the folder Files is looking at.
 - Clicking a text file, Markdown file, or image in the Files panel opens it inside the panel (`files-doc`), with the Files button staying lit; HTML opens in the browser; PDF opens in the system viewer; double-clicking a folder opens it in a viewer pane beside the focused one.
 - Pasting into the focused Files list saves in its root folder and selects the new file. The same key still pastes normally in terminals.
-- The left sidebar shows a per-space Notes section under Agents, and `ctrl-shift-j` / `cmd-shift-j` (or the Pop out button) toggles the floating Notes popout. Open a note and paste an image in Edit to save it beside the Markdown file in the space's local folder; use **Copy path** to find both files.
+- The left sidebar shows a per-space Notes section under Agents, and `ctrl-shift-j` / `cmd-shift-j` (or the Pop out button) toggles the floating Notes popout. Open a note and paste an image in Edit to save it beside the Markdown file in the space's Notes folder on its machine; use **Copy path** to find both files.
 - Right-clicking a file shows the viewer menu, and every row acts on the clicked file.
 - A Herdr restart leaves these mods and the layout in place.
