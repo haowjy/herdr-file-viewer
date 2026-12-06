@@ -339,10 +339,12 @@ def search(index, query, focus, printed):
     reply(row[2] for row in heapq.nsmallest(100, ranked()))
 
 
-# A folder's entries, for the picker to filter as the person types. A folder too big for
-# one page is filtered here instead, by the typed prefix.
-def browse(folder, prefix=""):
-    prefix = prefix.casefold()
+# Without a prefix, a folder's entries for the picker to filter as the person types: partial
+# when they don't fit one page. With one ("" too), only the 100 best matches, ranked as the
+# picker ranks them, for a folder too big for that.
+def browse(folder, *prefix):
+    ranked = bool(prefix)
+    prefix = prefix[0].casefold() if prefix else ""
     partial = False
 
     def entries():
@@ -352,11 +354,16 @@ def browse(folder, prefix=""):
                 if n == LIMIT:
                     partial = True
                     return
-                if entry.name != ".git" and prefix in entry.name.casefold():
-                    yield [entry.name, entry.is_dir()]
+                name = entry.name.casefold()
+                if entry.name == ".git" or prefix not in name:
+                    continue
+                if ranked and name.startswith(".") and not prefix.startswith("."):
+                    continue
+                is_dir = entry.is_dir()
+                yield not name.startswith(prefix), not is_dir, name, entry.name, is_dir
 
-    rows = list(entries())
-    reply(rows, partial)
+    rows = heapq.nsmallest(100, entries()) if ranked else list(entries())
+    reply(([row[3], row[4]] for row in rows), partial)
 
 
 action, *args = sys.argv[1:]
@@ -514,7 +521,7 @@ export default class Picker {
   }
 
   // One listing per folder while the picker is open; typing filters it here. Only a folder
-  // too big for one page goes back to that machine for each prefix.
+  // too big for one page goes back to that machine for each prefix, the empty one included.
   async browse(typed, prefix) {
     const folder = await expand(typed, this.on);
     let listing = this.listing;
@@ -523,7 +530,7 @@ export default class Picker {
       listing.page.catch(() => { if (this.listing === listing) this.listing = null; });
     }
     const page = await listing.page;
-    return { ...(page.partial && prefix ? await pickerExec(this.on, "browse", folder, prefix) : page), folder };
+    return { ...(page.partial ? await pickerExec(this.on, "browse", folder, prefix) : page), folder };
   }
 
   close() {
