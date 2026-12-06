@@ -10,20 +10,28 @@ import { inputClipboard } from "./shortcuts.js";
  *  running: used from another view's call it redraws that view and its tasks die with it.
  *  A task's cx stays bound to the view that started it, so `post` wakes the view through
  *  one, and the view's next render (a call of its own) starts the work. A hidden view
- *  doesn't render, so its work waits until it is shown. `post` must not run during a
- *  render. Same key: the later work replaces the earlier. */
+ *  doesn't render, so its work waits until it is shown. Same key: the later work replaces
+ *  the earlier. */
 export class Inbox {
   #due = new Map();
   #own;
+  #ringing = false;
   constructor(cx) {
     cx.spawn(cx => {
       this.#own = cx;
       if (this.#due.size) cx.notify();
     });
   }
+  /** Safe from any call, a render included. */
   post(key, work) {
     this.#due.set(key, work);
-    this.#own?.notify();
+    const own = this.#own;
+    if (!own || this.#ringing) return;
+    // cx.notify() throws during any view's render, and post can run in one (a view that
+    // leaves on a space switch saves, and its buffer tells every view): ring from a timer.
+    // Only the running view or no view may own a timer, so no view owns this one.
+    this.#ringing = true;
+    own.timer.after(0, () => { this.#ringing = false; own.notify(); }, { owner: null });
   }
   /** Call from render. */
   run(cx) {
