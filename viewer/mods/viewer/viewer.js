@@ -204,10 +204,12 @@ export default class Viewer {
     const win = window();
     if (!win?.visible || !host.remoteVisible()) return;
     const active = win.active;
-    if (this.pollTimer?.active === active) return;
+    // A check in flight re-arms for the window as it is when it ends: never two at once.
+    if (this.pollTimer && (this.pollTimer.active === active || this.pollTimer.running)) return;
     this.pollTimer?.task.cancel();
     const last = this.polled?.active === active ? this.polled.at : -Infinity;
     const timer = this.pollTimer = { active, task: cx.timer.after(Math.max(0, last + (active ? 3900 : 19900) - Date.now()), cx => cx.spawn(async cx => {
+      timer.running = true;
       await this.poll(cx);
       if (this.pollTimer !== timer) return;
       this.pollTimer = null;
