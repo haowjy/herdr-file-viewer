@@ -190,9 +190,7 @@ export async function openPage(file, on, local = null) {
     const allow = await exec("sh", ["-c", ALLOW, "doc", file, ROOTS], { on });
     if (allow.code !== 0) throw new Error(allow.stderr.trim() || "couldn't allow its folder");
     const port = local ?? await tunnel(on, server.port);
-    // The tunnel listens on 127.0.0.1 only; `localhost` tries ::1 first, where another
-    // process may hold the same port and get the page instead.
-    await openInSystem(`http://127.0.0.1:${port}${file.split("/").map(encodeURIComponent).join("/")}`);
+    await openInSystem(`http://localhost:${port}${file.split("/").map(encodeURIComponent).join("/")}`);
   }
   catch (e) { notify({ title: "Could not open page", body: `${file}: ${e.message ?? e}`, level: "error" }); }
   return true;
