@@ -4,31 +4,33 @@ import { Buffer } from "buffer";
 import { createHash, randomUUID } from "crypto";
 import { exists, mkdir, readFile, unlink, writeFile } from "fs/promises";
 import { exec, appHome, checking } from "herdr";
-import { dirname, normalize, expand } from "./paths.js";
+import { dirname, normalize, expand, stamps } from "./paths.js";
 
-const DIR = "data/images", DAYS = 7;
+const DIR = "data/images";
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const extension = path => (/\.[a-z0-9]+$/i.exec(path)?.[0] ?? "").toLowerCase();
-let nextSweep = 0;
+const nextSweep = new Map();
 
-function sweep() {
-  if (Date.now() < nextSweep) return;
-  nextSweep = Date.now() + 24 * 60 * 60 * 1000;
+/** At most daily, delete files in a cache folder under the app home that haven't been read
+ *  or written for a week, except `keep`. */
+export function sweepCache(dir, keep = "") {
+  if (Date.now() < (nextSweep.get(dir) ?? 0)) return;
+  nextSweep.set(dir, Date.now() + 24 * 60 * 60 * 1000);
   // Reads and writes are both activity. Do not evict files GPUI recently opened.
   exec("python3", ["-c", String.raw`import os, stat, sys, time
-cutoff = time.time() - int(sys.argv[2]) * 86400
+cutoff = time.time() - 7 * 86400
 try:
     with os.scandir(sys.argv[1]) as entries:
         for entry in entries:
             try:
                 st = entry.stat(follow_symlinks=False)
-                if stat.S_ISREG(st.st_mode) and max(st.st_atime, st.st_mtime) < cutoff:
+                if entry.name != sys.argv[2] and stat.S_ISREG(st.st_mode) and max(st.st_atime, st.st_mtime) < cutoff:
                     os.unlink(entry.path)
             except FileNotFoundError:
                 pass
 except FileNotFoundError:
     pass
-`, `${appHome()}/${DIR}`, String(DAYS)]).catch(() => {});
+`, `${appHome()}/${dir}`, keep]).catch(() => {});
 }
 
 function dimensions(bytes) {
@@ -68,6 +70,8 @@ function dimensions(bytes) {
       return [(bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1];
     }
   }
+  if (b.length >= 26 && ascii(0, 2) === "BM") return [d.getInt32(18, true), Math.abs(d.getInt32(22, true))];
+  if (b.length >= 8 && d.getUint32(0) === 0x00000100) return [b[6] || 256, b[7] || 256];
   const tag = /<svg\b[^>]*>/i.exec(Buffer.from(b.subarray(0, 4096)).toString("utf8"))?.[0];
   if (tag) {
     const attr = name => new RegExp(`\\s${name}\\s*=\\s*(["'])(.*?)\\1`, "is").exec(tag)?.[2]?.trim();
@@ -77,18 +81,6 @@ function dimensions(bytes) {
     return attr("viewBox")?.split(/[\s,]+/).slice(2, 4).map(Number);
   }
 }
-
-// Formats not handled above (BMP / ICO). GPUI still gets a usable starting size
-// for other formats it can decode, or an image error from the renderer.
-const SIZE = String.raw`import struct, sys
-with open(sys.argv[1], "rb") as f:
-    b = f.read(26)
-if b[:2] == b"BM" and len(b) >= 26:
-    w, h = struct.unpack("<ii", b[18:26])
-    print(w, abs(h))
-elif b[:4] == b"\x00\x00\x01\x00" and len(b) >= 8:
-    print(b[6] or 256, b[7] or 256)
-`;
 
 const sizes = new Map();
 function remember(map, key, value, limit) {
@@ -102,11 +94,9 @@ async function sized({ rel, local, bytes }) {
   const cached = sizes.get(rel);
   if (cached) return cached;
   let [w, h] = dimensions(bytes ?? await readFile(local)) ?? [];
-  if (!(Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0)) {
-    const r = await exec("python3", ["-c", SIZE, local]).catch(() => null);
-    [w, h] = r?.stdout.trim().split(/\s+/).map(Number) ?? [];
-    if (!(w > 0 && h > 0)) [w, h] = [800, 600];
-  }
+  // GPUI still gets a usable starting size for another format it can decode, or an image
+  // error from the renderer.
+  if (!(Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0)) [w, h] = [800, 600];
   return remember(sizes, rel, { path: rel, w, h }, 512);
 }
 
@@ -118,12 +108,15 @@ const cachePath = (key, ext) => {
 let dirReady;
 const ensureDir = () => dirReady ??= mkdir(`${appHome()}/${DIR}`, { recursive: true }).catch(e => { dirReady = null; throw e; });
 
-async function fill(local, write) {
+// Write to a temp name, then publish under `local` with one rename (fs/promises has none,
+// so it costs a process). A writer that already runs one can publish too: `published`.
+async function fill(local, write, { published = false } = {}) {
   if (await exists(local)) return;
   await ensureDir();
   const tmp = `${local}.${randomUUID()}`;
   try {
     await write(tmp);
+    if (published) return;
     const r = await exec("mv", ["--", tmp, local]);
     if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not cache the file");
   } catch (error) {
@@ -132,9 +125,10 @@ async function fill(local, write) {
   }
 }
 
-/** Copy a binary on a cache miss; return its absolute and app-home-relative paths. */
-export async function cacheFor(file, on, ext = extension(file)) {
-  sweep();
+/** Copy a binary on a cache miss; return its absolute and app-home-relative paths.
+ *  stamp: the file's "size:mtime" when the caller already has it. */
+export async function cacheFor(file, on, { ext = extension(file), stamp } = {}) {
+  sweepCache(DIR);
   if (!on) {
     let bytes;
     try { bytes = await readFile(file); }
@@ -149,26 +143,25 @@ export async function cacheFor(file, on, ext = extension(file)) {
       return { ...paths, bytes };
     }
   }
-  const st = await exec("python3", ["-c",
-    "import os,sys; s=os.stat(sys.argv[1]); print(s.st_size, s.st_mtime_ns)", file], { on });
-  if (st.code !== 0 || !/^\d+ -?\d+$/.test(st.stdout.trim())) throw new Error(st.stderr.trim() || "Could not stat the file");
-  const paths = cachePath(digest(JSON.stringify([on ?? null, file, st.stdout.trim()])), ext);
+  stamp ??= (await stamps([file], on))[0];
+  if (!stamp) throw new Error("No such file");
+  const paths = cachePath(digest(JSON.stringify([on ?? null, file, stamp])), ext);
   await fill(paths.local, async tmp => {
     const r = on
-      ? await exec("sh", ["-c", 'hc exec --on "$1" cat "$2" > "$3"', "doc", on, file, tmp])
-      : await exec("cp", [file, tmp]);
+      ? await exec("sh", ["-c", 'hc exec --on "$1" cat "$2" > "$3" && mv -- "$3" "$4"', "doc", on, file, tmp, paths.local])
+      : await exec("sh", ["-c", 'cp -- "$1" "$2" && mv -- "$2" "$3"', "doc", file, tmp, paths.local]);
     if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file here");
-  });
+  }, { published: true });
   return paths;
 }
 
 /** { path (relative to app home, for image()), w, h }. `on` names the machine holding the file. */
-export async function imageFor(file, on) {
-  return sized(await cacheFor(file, on));
+export async function imageFor(file, on, stamp) {
+  return sized(await cacheFor(file, on, { stamp }));
 }
 
 export async function imageUrl(url) {
-  sweep();
+  sweepCache(DIR);
   const paths = cachePath(digest(url), extension(new URL(url).pathname) || ".img");
   await fill(paths.local, async tmp => {
     const r = await exec("curl", ["-fsSL", "--max-time", "30", "-o", tmp, "-w", "%{content_type}", "--", url]);
@@ -201,21 +194,29 @@ export async function drawImages(parts, file, on, current, drawn) {
     ready = true;
   }
   if (ready) drawn();
-  for (const s of images) {
+  const pending = images.filter(s => !s.image);
+  // Another machine's files: stat them all in one round trip, then fetch misses one by one.
+  const paths = new Map();
+  for (const { img: { src: raw } } of pending) {
+    if (/^https?:\/\//i.test(raw) || paths.has(raw)) continue;
+    let src = raw;
+    try { src = decodeURIComponent(src); } catch { /* keep raw */ }
+    paths.set(raw, normalize(src.startsWith("/") || src === "~" || src.startsWith("~/")
+      ? await expand(src, on).catch(() => src) : `${dirname(file)}/${src}`));
+  }
+  const stamped = new Map();
+  if (on && paths.size) {
+    const all = [...new Set(paths.values())];
+    const now = await stamps(all, on).catch(() => []);
+    all.forEach((path, i) => stamped.set(path, now[i]));
+  }
+  for (const s of pending) {
     if (!current()) return;
-    if (s.image) continue;
     const raw = s.img.src;
     try {
       let image = resolved.get(raw);
       if (!image) {
-        if (/^https?:\/\//i.test(raw)) image = await imageUrl(raw);
-        else {
-          let src = raw;
-          try { src = decodeURIComponent(src); } catch { /* keep raw */ }
-          const path = normalize(src.startsWith("/") || src === "~" || src.startsWith("~/")
-            ? await expand(src, on) : `${dirname(file)}/${src}`);
-          image = await imageFor(path, on);
-        }
+        image = paths.has(raw) ? await imageFor(paths.get(raw), on, stamped.get(paths.get(raw))) : await imageUrl(raw);
         resolved.set(raw, image);
       }
       s.image = image;

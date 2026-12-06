@@ -18,8 +18,6 @@ import { cacheFor } from "./image.js";
 
 const ROOTS = ".cache/herdr-viewer/roots"; // under that machine's home: the folders the server may hand out
 
-/** Shared channel from the picker to the Viewer it was opened over: navigate in place. */
-export const OPEN_HERE = "viewer.open-here";
 /** globalThis mailbox from viewer-files to the panel Viewer (`files-doc`): open inside the panel. */
 export const OPEN_PANEL = "viewer.open-panel";
 
@@ -86,22 +84,22 @@ async function tunnel(on, port) {
 }
 
 // The port a server printed when it started, labelled so `terminals()` carries it.
-async function portOf(address) {
+async function portOf(address, cx) {
   for (let i = 0; i < 30; i++) {
     const port = Number(/port (\d+)/.exec((await hc(["read", address])).stdout)?.[1]);
     if (port) { await hc(["label", address, `viewer.port=${port}`]); return port; }
-    await exec("sleep", ["0.1"]);
+    await cx.sleep(100);
   }
   await hc(["kill", address]);
   throw new Error("The page server didn't start (python3 3.7+ needed)");
 }
 
 /** Start a machine's page server (the person asked), or join the one starting, and its tunnel. */
-export async function serve(on) {
+export async function serve(on, cx) {
   const s = serverOn(on);
   const script = await readTextFile(`${appHome()}/mods/viewer/server.py`);
   const port = s?.port ?? await portOf(s?.address ?? await start(["--on", on, "--name", "viewer-pages", "--label", "viewer.kind=server",
-    "--label", `viewer.machine=${on}`, "--", "python3", "-u", "-c", script, `~/${ROOTS}`]));
+    "--label", `viewer.machine=${on}`, "--", "python3", "-u", "-c", script, `~/${ROOTS}`]), cx);
   return tunnel(on, port);
 }
 

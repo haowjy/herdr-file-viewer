@@ -1,9 +1,10 @@
 // The open popup: docs, pages and localhost URLs the focused terminal printed, newest first.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { focused, panes, spaces, hc, exec, theme, checking, closeOverlay, setShared, terminalRows, window } from "herdr";
-import { PAGE, basename, dirname, normalize, expand, homeOf, where } from "./paths.js";
-import { openAny, openDoc, OPEN_HERE } from "./pages.js";
+import { focused, panes, spaces, hc, exec, theme, checking, closeOverlay, terminalRows, window } from "herdr";
+import { PAGE, basename, dirname, join, normalize, expand, homeOf, where } from "./paths.js";
+import { openAny, openDoc } from "./pages.js";
+import { openHere } from "./doc-tab.js";
 import { runningRows } from "./serving.js";
 import { iconFor } from "./ui.js";
 import { bindShortcuts, inputClipboard } from "./shortcuts.js";
@@ -79,7 +80,8 @@ async function candidates(lines, cx) {
 
 // The same argv-only helper runs here or on the terminal's machine. Store the full
 // index there; only a bounded page crosses exec's stdout limit into QuickJS.
-const PICKER = String.raw`import hashlib
+const PICKER = String.raw`import functools
+import hashlib
 import heapq
 import json
 import os
@@ -200,12 +202,8 @@ def build(roots):
         visited = set()
         for root in roots:
             try:
-                try:
-                    top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"],
-                                                  cwd=root, stderr=subprocess.DEVNULL)
-                    root, git = os.fsdecode(top[:-1]), True
-                except (subprocess.CalledProcessError, FileNotFoundError):
-                    git = False
+                top = toplevel(root)
+                root, git = top or root, bool(top)
                 if root not in visited:
                     visited.add(root)
                     yield from ((root, rel) for rel in
@@ -214,7 +212,9 @@ def build(roots):
                 failed(error)
 
     size, seen = 0, set()
-    focus = project_root(focus) if focus else ""
+    if focus:
+        focus = os.path.abspath(os.path.expanduser(focus))
+        focus = toplevel(focus) or focus
     # Herdr may kill this process on dismiss. Spool the long part of the
     # build in an anonymous file; name a staging file only to publish it.
     with tempfile.TemporaryFile(dir=cache) as index:
@@ -251,14 +251,16 @@ def build(roots):
     reply([path, focus], partial)
 
 
-# Rank against the same root the index enumerates, not the pane's subdirectory.
-def project_root(root):
+# A folder's git repo, or None. The focused folder is also the first root: ask git once.
+# Ranking uses the same root the index enumerates, not the pane's subdirectory.
+@functools.lru_cache(maxsize=None)
+def toplevel(root):
     try:
         top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"],
                                       cwd=root, stderr=subprocess.DEVNULL)
         return os.fsdecode(top[:-1])
     except (subprocess.CalledProcessError, FileNotFoundError):
-        return os.path.abspath(os.path.expanduser(root))
+        return None
 
 
 def ordered(text, part):
@@ -337,25 +339,24 @@ def search(index, query, focus, printed):
     reply(row[2] for row in heapq.nsmallest(100, ranked()))
 
 
-def browse(folder, prefix):
+# A folder's entries, for the picker to filter as the person types. A folder too big for
+# one page is filtered here instead, by the typed prefix.
+def browse(folder, prefix=""):
     prefix = prefix.casefold()
     partial = False
 
-    def ranked():
+    def entries():
         nonlocal partial
-        with os.scandir(folder) as entries:
-            for n, entry in enumerate(entries):
+        with os.scandir(folder) as scan:
+            for n, entry in enumerate(scan):
                 if n == LIMIT:
                     partial = True
                     return
-                name = entry.name.casefold()
-                if name == ".git" or (name.startswith(".") and not prefix.startswith(".")):
-                    continue
-                if prefix in name:
-                    yield not name.startswith(prefix), not entry.is_dir(), name, entry.path
+                if entry.name != ".git" and prefix in entry.name.casefold():
+                    yield [entry.name, entry.is_dir()]
 
-    rows = heapq.nsmallest(100, ranked())
-    reply(([path, not file] for _, file, _, path in rows), partial)
+    rows = list(entries())
+    reply(rows, partial)
 
 
 action, *args = sys.argv[1:]
@@ -377,6 +378,19 @@ async function pickerExec(on, action, ...args) {
 }
 
 const targetRows = paths => paths.map(target => ({ target }));
+
+// Names containing the typed prefix: those starting with it first, then folders, then by name.
+// Hidden entries only when the prefix starts with a dot.
+function browseRows({ rows, folder }, { folder: typed, prefix }) {
+  const want = prefix.toLowerCase(), hidden = want.startsWith(".");
+  return rows
+    .map(([name, dir]) => ({ name, dir, key: name.toLowerCase() }))
+    .filter(({ key }) => key.includes(want) && (hidden || !key.startsWith(".")))
+    .sort((a, b) => Number(!a.key.startsWith(want)) - Number(!b.key.startsWith(want))
+      || Number(b.dir) - Number(a.dir) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .slice(0, 100)
+    .map(({ name, dir }) => ({ target: join(folder, name), dir, typed: typed + name }));
+}
 
 export default class Picker {
   init(p = {}, cx) {
@@ -477,10 +491,9 @@ export default class Picker {
       let rows, status;
       try {
         if (pq) {
-          const folder = await expand(pq.folder, this.on);
+          const page = await this.browse(pq.folder, pq.prefix);
           if (id !== this.queryId) return;
-          const page = await pickerExec(this.on, "browse", folder, pq.prefix);
-          rows = page.rows.map(([target, dir]) => ({ target, dir, typed: pq.folder + basename(target) }));
+          rows = browseRows(page, pq);
           status = page.partial ? "Folder results are partial" : rows.length ? "" : "Nothing here matches";
         } else {
           const page = await pickerExec(this.on, "search", index.path, query, index.focus, ...(this.printed ?? []));
@@ -498,6 +511,19 @@ export default class Picker {
       this.results = rows; this.status = status;
       cx.notify();
     });
+  }
+
+  // One listing per folder while the picker is open; typing filters it here. Only a folder
+  // too big for one page goes back to that machine for each prefix.
+  async browse(typed, prefix) {
+    const folder = await expand(typed, this.on);
+    let listing = this.listing;
+    if (listing?.folder !== folder) {
+      listing = this.listing = { folder, page: pickerExec(this.on, "browse", folder) };
+      listing.page.catch(() => { if (this.listing === listing) this.listing = null; });
+    }
+    const page = await listing.page;
+    return { ...(page.partial && prefix ? await pickerExec(this.on, "browse", folder, prefix) : page), folder };
   }
 
   close() {
@@ -537,10 +563,10 @@ export default class Picker {
     // Enter over a Viewer replaces its doc in place for any local file (md, html, pdf, image).
     // Cmd+Enter keeps opening a new tab; URLs always open in the browser.
     if (how === "enter" && this.sourcePane && !/^https?:/i.test(item.target)) {
-      setShared(OPEN_HERE, { pane: this.sourcePane, path: item.target, on: this.on,
-        seq: `${Date.now()}-${Math.random()}` });
-      this.close();
-      return;
+      if (openHere(this.sourcePane, item.target, this.on)) {
+        this.close();
+        return;
+      }
     }
     cx.spawn(async () => { await openAny(item.target, this.on, place); this.close(); });
   }

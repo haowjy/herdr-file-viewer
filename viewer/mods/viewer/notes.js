@@ -2,13 +2,12 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { checking, closeOverlay, focused, layout, notify, run, shared, setShared, spaces, theme, settings } from "herdr";
 import { basename, join, layoutNode, watchChildren } from "./paths.js";
-import { createNote, noteEntries, noteFile, noteFilename, noteFolder, noteName, noteRows, searchNotes, prepareNoteFolder, renameNote, trashNote } from "./notes-storage.js";
-import { button, copyPath, searchField } from "./ui.js";
+import { createNote, listRows, noteFile, noteFilename, noteFolder, noteName, noteRows, searchNotes, prepareNoteFolder, renameNote, trashNote } from "./notes-storage.js";
+import { button, copyPath, searchField, Inbox, openAsTabButton } from "./ui.js";
 import { openDoc } from "./pages.js";
 import { closeDormantDocs, showingDocs } from "./doc-tab.js";
 import { SavedFile } from "./edit-buffer.js";
 import { openNoteMenu } from "./menu.js";
-import { openAsTab, openAsTabButton } from "./move-to-tab.js";
 import { openPopout, popoutButton, popoutButtons, popoutEscape, popoutFrame, popoutSize, POPOUT_HEADER } from "./popout.js";
 import { bindShortcuts, inputClipboard } from "./shortcuts.js";
 import Viewer from "./viewer.js";
@@ -41,6 +40,7 @@ const openNotesPopout = (props = {}) =>
 class NotesList {
   initList(cx) {
     this.cx = cx;
+    this.inbox = new Inbox(cx);
     bindShortcuts(cx);
     this.renameInput = InputState.new();
     this.renameFocus = cx.focus_handle();
@@ -89,10 +89,12 @@ class NotesList {
   prepare(state, cx) {
     cx.spawn(async cx => {
       try {
-        state.dir = await noteFolder(state.space);
+        // The folder and the first listing in one call: see catalogMode.
+        const { dir, rows } = await noteFolder(state.space, this.catalogMode());
+        state.dir = dir;
         if (this.state !== state || !this.listActive()) return;
         state.folderError = null;
-        await this.onReady(state, cx);
+        await this.onReady(state, cx, rows);
       } catch (e) { state.folderError = e.message ?? String(e); }
       cx.notify();
     });
@@ -112,13 +114,19 @@ class NotesList {
 
   // Local notebooks follow a folder watch. Another machine's list refreshes on
   // open, after changes made here, and with the refresh button.
-  list(state, cx) {
+  // rows: a fresh "list" catalog, when the caller already has one.
+  list(state, cx, rows) {
     if (!this.listActive()) return;
     state.watch?.cancel();
-    state.watch = state.on ? null : watchChildren(state.dir, (paths, cx) => {
-      if (paths.some(path => path === state.dir || noteFile(path.slice(state.dir.length + 1)))) this.refresh(state, cx);
+    state.watch = state.on ? null : watchChildren(state.dir, paths => {
+      if (paths.some(path => path === state.dir || noteFile(path.slice(state.dir.length + 1))))
+        this.inbox.post("refresh", cx => this.refresh(state, cx));
     }, this.cx);
-    cx.spawn(cx => this.refresh(state, cx));
+    if (!rows) { cx.spawn(cx => this.refresh(state, cx)); return; }
+    state.request = (state.request ?? 0) + 1;
+    state.entries = listRows(rows);
+    state.listError = null;
+    this.queueSearch(state, cx);
   }
 
   async refresh(state, cx) {
@@ -208,7 +216,7 @@ class NotesList {
     if (!space) return;
     if (this.state?.id === space.id && this.state.dir) { copyPath(cx, this.state.dir); return; }
     cx.spawn(async cx => {
-      try { copyPath(cx, await noteFolder(space)); }
+      try { copyPath(cx, (await noteFolder(space)).dir); }
       catch (e) { notify({ title: "Notes", body: e.message ?? String(e), level: "error" }); }
     });
   }
@@ -216,27 +224,16 @@ class NotesList {
   contextMenu(state, file, cx) {
     if (this.state !== state || state.busy) return;
     cx.stop_propagation();
-    openNoteMenu(join(state.dir, file), action => {
-      this.menuAction = { state, file, action };
-      // Props are serialized and overlay events cannot redraw the Notes slot.
-      // Only the wake-up lives in shared state, never the note or action.
-      setShared("viewer.notes-menu", Date.now());
-    });
-  }
-
-  applyMenuAction(cx) {
-    if (!this.menuAction) return;
-    const { state: owner, file, action } = this.menuAction;
-    this.menuAction = null;
-    cx.timer.after(0, cx => {
-      if (this.state !== owner) return;
-      if (action === "tab") this.openNoteAsTab(owner, file, cx);
-      else if (action === "rename") this.startRename(owner, file, cx);
+    // The menu is another view: its click hands the action back through this view's inbox.
+    openNoteMenu(join(state.dir, file), action => this.inbox.post("menu", cx => {
+      if (this.state !== state || this.collapsed) return;
+      if (action === "tab") this.openNoteAsTab(state, file, cx);
+      else if (action === "rename") this.startRename(state, file, cx);
       else {
-        owner.inline = { file, kind: "trash" };
+        state.inline = { file, kind: "trash" };
         cx.notify();
       }
-    });
+    }));
   }
 
   startRename(state, file, cx) {
@@ -358,12 +355,12 @@ export default class Notes extends NotesList {
   init(p, cx) {
     this.collapsible = Boolean(p.collapsible);
     this.initList(cx);
-    if (!checking()) cx.timer.every(300, cx => { if (!this.collapsed) this.state?.watch?.pulse(cx); });
   }
 
   close() { this.closeList(); }
   listActive() { return !this.collapsed; }
-  onReady(state, cx) { this.list(state, cx); }
+  catalogMode() { return "list"; }
+  onReady(state, cx, rows) { this.list(state, cx, rows); }
 
   open(state, file, cx) {
     if (this.state !== state || this.collapsed) return;
@@ -405,7 +402,6 @@ export default class Notes extends NotesList {
     this.collapsed = collapsed;
     const state = this.state;
     if (collapsed && state) {
-      this.menuAction = null;
       state.request = (state.request ?? 0) + 1;
       state.watch?.cancel(); state.watch = null;
       state.search?.timer?.cancel(); state.search = null;
@@ -419,6 +415,7 @@ export default class Notes extends NotesList {
   }
 
   render(cx) {
+    this.inbox.run(cx);
     this.syncCollapse(cx);
     const t = theme(), root = v_flex().relative().size_full().min_h(0);
     if (this.collapsed) {
@@ -429,7 +426,6 @@ export default class Notes extends NotesList {
         .child(this.collapseButton(t)));
     }
     this.syncSpace(cx);
-    this.applyMenuAction(cx);
     const state = this.state;
     const trailing = [popoutButton("notes-popout", "Pop out Notes", () => openNotesPopout(), t)];
     if (this.collapsible) trailing.push(this.collapseButton(t));
@@ -462,7 +458,7 @@ export class NotesWindow extends NotesList {
       // Notes here save as you type; notes on another machine save on Ctrl/Cmd-S or leaving the note.
       get autosave() { return !notes.state?.on; },
       popout: true,
-      localWatch: cx => this.state?.watch?.pulse(cx),
+      inbox: this.inbox,
       // Polls the open note when it lives on another machine.
       remoteVisible: () => this.isCurrent(),
       link: path => openDoc(path, this.state?.on ?? null, "tab"),
@@ -480,7 +476,8 @@ export class NotesWindow extends NotesList {
   isCurrent() { return this.state != null && this.state.id === focused()?.space; }
   listActive() { return !this.doc.file; }
   onSpaceLeave() { this.doc.leave(); }
-  onReady(state, cx) { return this.restore(state, cx); }
+  catalogMode() { return this.initial?.list ? "list" : "names"; }
+  onReady(state, cx, rows) { return this.restore(state, cx, rows); }
   activeVisit(path) { return this.doc.file === path ? this.doc.visit : null; }
   onTrashed(state, path, cx) {
     if (this.doc.file !== path) return false;
@@ -488,15 +485,14 @@ export class NotesWindow extends NotesList {
     return true;
   }
 
-  async restore(state, cx) {
+  restore(state, cx, entries) {
     const initial = this.initial;
     this.initial = null;
     if (initial?.list) {
-      if (this.state === state && !this.doc.file && !state.busy) this.showList(state, cx);
+      if (this.state === state && !this.doc.file && !state.busy) this.showList(state, cx, entries);
       return;
     }
     const last = initial?.file ?? lastNoteFor(state.id);
-    const entries = await noteEntries(state.dir, state.on);
     if (this.state !== state || this.doc.file || state.busy) return;
     const found = entries.some(([file]) => file === last);
     const file = found ? last : initial?.file === "notes.md" ? "notes.md" : entries[0]?.[0] ?? "notes.md";
@@ -541,10 +537,10 @@ export class NotesWindow extends NotesList {
     if (!left) cx.spawn(cx => this.doc.save(cx));
   }
 
-  showList(state, cx) {
+  showList(state, cx, rows) {
     state.inline = null;
     this.doc.clearFile();
-    this.list(state, cx);
+    this.list(state, cx, rows);
     this.search.focus();
     cx.notify();
   }
@@ -569,7 +565,7 @@ export class NotesWindow extends NotesList {
       if (pane) {
         this.showList(state, cx);
         run("pane.focus", { pane: pane.pane });
-      } else openAsTab(this.doc, cx => this.showList(state, cx), cx);
+      } else this.doc.openAsTab(cx => this.showList(state, cx), cx);
       closeOverlay(this.overlay);
     });
   }
@@ -605,8 +601,8 @@ export class NotesWindow extends NotesList {
   }
 
   render(cx) {
+    this.inbox.run(cx);
     this.syncSpace(cx);
-    this.applyMenuAction(cx);
     const t = theme(), state = this.state;
     const header = this.listHeader(t, state, {
       height: POPOUT_HEADER, px: 10, textSize: 13, bordered: true,

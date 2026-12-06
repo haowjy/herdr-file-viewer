@@ -2,8 +2,7 @@
 import { div } from "gpui-kit";
 import { closeOverlay } from "herdr";
 import { basename } from "./paths.js";
-import { button, copyPath } from "./ui.js";
-import { openAsTab, openAsTabButton } from "./move-to-tab.js";
+import { button, copyPath, openAsTabButton } from "./ui.js";
 import { popoutButtons, popoutEscape, popoutFrame, popoutSize, POPOUT_HEADER } from "./popout.js";
 import Viewer, { openInViewer } from "./viewer.js";
 
@@ -39,7 +38,7 @@ export default class DocWindow {
       title: div().min_w(0).flex_initial().truncate().font_medium().text_color(t.foreground)
         .when(Boolean(file), el => el.tooltip(file)).child(mark + (file ?? "")),
       trailing: !file ? [] : [
-        openAsTabButton(cx => openAsTab(this.doc, () => closeOverlay(this.overlay), cx), t),
+        openAsTabButton(cx => this.doc.openAsTab(() => closeOverlay(this.overlay), cx), t),
         button("panel-copy", { icon: "copy", tip: "Copy path" }, cx => copyPath(cx, visit.file), t),
         ...popoutButtons({
           key: "viewer-doc",

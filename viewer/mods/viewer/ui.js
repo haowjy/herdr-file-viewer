@@ -5,6 +5,35 @@ import { notify } from "herdr";
 import { DOC, PAGE, IMG, PDF, tilde } from "./paths.js";
 import { inputClipboard } from "./shortcuts.js";
 
+/** Work handed to a view by other views or by shared tasks (folder watches, a shared
+ *  buffer), run in a task the view owns. A retained `init` cx follows whichever view is
+ *  running: used from another view's call it redraws that view and its tasks die with it.
+ *  A task's cx stays bound to the view that started it, so `post` wakes the view through
+ *  one, and the view's next render (a call of its own) starts the work. A hidden view
+ *  doesn't render, so its work waits until it is shown. `post` must not run during a
+ *  render. Same key: the later work replaces the earlier. */
+export class Inbox {
+  #due = new Map();
+  #own;
+  constructor(cx) {
+    cx.spawn(cx => {
+      this.#own = cx;
+      if (this.#due.size) cx.notify();
+    });
+  }
+  post(key, work) {
+    this.#due.set(key, work);
+    this.#own?.notify();
+  }
+  /** Call from render. */
+  run(cx) {
+    if (!this.#due.size) return;
+    const due = [...this.#due.values()];
+    this.#due.clear();
+    cx.timer.after(0, cx => { for (const work of due) work(cx); });
+  }
+}
+
 /** Which icon in icons/ a path (or URL) gets. */
 export const iconFor = (path, dir) => dir ? "folder" : /^https?:/i.test(path) || PAGE.test(path) ? "globe" : DOC.test(path) || PDF.test(path) ? "file-text" : IMG.test(path) ? "image" : "file";
 
@@ -20,6 +49,9 @@ export function button(id, { icon, label, tip, look = "quiet" }, action, t) {
   const sized = icon ? el.size(26).child(svg(`mods/viewer/icons/${icon}.svg`).size(15)) : el.h(24).px(8).child(label);
   return tip ? sized.tooltip(tip) : sized;
 }
+
+/** A panel, doc window or Notes header's Open as tab. */
+export const openAsTabButton = (action, t) => button("open-as-tab", { icon: "move-to-tab", tip: "Open as tab" }, action, t);
 
 /** The green dot of something running. */
 export const dot = t => div().size(7).rounded(4).flex_none().bg(t.ansi2);

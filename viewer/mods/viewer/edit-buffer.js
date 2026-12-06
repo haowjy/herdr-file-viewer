@@ -76,7 +76,7 @@ function hcError(stderr) {
 }
 
 /** writeTextFile that also writes on another machine (on: its name). */
-export async function writeFileOn(path, text, expected, on) {
+async function writeFileOn(path, text, expected, on) {
   if (!on) return writeTextFile(path, text, expected);
   const payload = `${await backupDir("saves")}/${randomUUID()}.json`;
   await writeTextFile(payload, JSON.stringify({ expected, text }), null);
@@ -157,6 +157,7 @@ export class SavedFile {
     const pending = files.map(file => file.#tail).filter(Boolean);
     const task = (pending.length ? Promise.all(pending).then(action) : action()).finally(() => {
       for (const file of files) {
+        file.#changed();
         if (file.#tail !== done) continue;
         file.#tail = undefined;
         if (!file.#views.size && buffers.get(file.key) === file) buffers.delete(file.key);
@@ -168,6 +169,10 @@ export class SavedFile {
   }
 
   #queue(action) { return SavedFile.#serialize([this], action); }
+
+  // Every view of this file redraws from it: tell them after each change, including
+  // text another view typed. A view hears this through its Inbox.
+  #changed() { for (const view of this.#views) view.wake?.(); }
 
   get writing() { return this.#saving > 0; }
   get missing() { return this.#baseline === null; }
@@ -184,6 +189,7 @@ export class SavedFile {
     this.#editorText.set(this.#source, this.#text);
     this.#source = null;
     this.#checkDirty();
+    this.#changed();
   }
 
   #checkDirty() { this.#dirty = this.#baseline !== undefined && this.#text !== (this.#baseline ?? ""); }
@@ -214,7 +220,7 @@ export class SavedFile {
     }
   }
 
-  edited(editor, cx, autosave, changed) {
+  edited(editor, cx, autosave) {
     if (!this.loaded) return;
     // Some programmatic writes also raise change; inspect only those events.
     if (this.#programmatic.has(editor)) {
@@ -226,16 +232,12 @@ export class SavedFile {
     this.#dirty = true;
     this.#source = editor;
     this.#idle?.cancel();
-    this.#idle = cx.timer.after(120, cx => {
-      const dirty = this.#dirty;
-      this.syncEditors();
-      if (dirty !== this.#dirty) changed(cx);
-    });
+    this.#idle = cx.timer.after(120, () => this.syncEditors());
     this.#checkpoint?.cancel();
     this.#checkpoint = cx.timer.after(2000, cx => cx.spawn(() => this.checkpoint()));
     this.#autosave?.cancel();
     this.#autosave = autosave ? cx.timer.after(800, cx => cx.spawn(() => this.flush())) : undefined;
-    if (!wasDirty) changed(cx);
+    if (!wasDirty) this.#changed();
   }
 
   #cancelTimers() {
@@ -439,6 +441,7 @@ export class SavedFile {
 
   flush({ overwrite = false } = {}) {
     this.#saving++;
+    this.#changed();
     return this.#queue(async () => {
       try {
         if (!this.loaded) return;

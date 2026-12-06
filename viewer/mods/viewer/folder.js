@@ -1,6 +1,6 @@
 // The folder list beside a doc: one row with the folder controls and a box that filters or
 // takes a path, then "..", then the folder's entries. The document header owns the path crumbs.
-// It keeps itself current: a watch on this computer, `relist` from the owner's poll elsewhere.
+// It keeps itself current: a watch on this computer, `revalidate` from the owner's poll elsewhere.
 // The owner decides what a chosen file does and draws it.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
@@ -17,9 +17,10 @@ const isPath = (q, dir) => /^[~/]/.test(q) || Boolean(dir && q.includes("/"));
 const query = v => String(v ?? "").trim();
 
 export class Folder {
-  /** open(path, cx): a file was chosen. listed(entries, cx): after each fresh listing. */
-  constructor(on, { open, listed }, cx) {
-    this.on = on; this.open = open; this.listed = listed; this.cx = cx;
+  /** open(path, cx): a file was chosen. listed(entries, cx): after each fresh listing.
+   *  inbox: the owner's Inbox, where a watch hands its relists. */
+  constructor(on, { open, listed, inbox }, cx) {
+    this.on = on; this.open = open; this.listed = listed; this.inbox = inbox; this.cx = cx;
     this.focus = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
     this.dir = null; this.entries = null; this.error = null; this.watch = null; this.browseId = 0; this.goId = 0;
@@ -44,7 +45,12 @@ export class Folder {
     this.dir = dir; this.stamp = undefined; this.scroll.scroll_to_item(0); this.entries = null; this.hasPages = false; this.error = null; this.selected = null; this.reveal = false;
     if (this.find.value()) this.find.set_value("");
     this.watch?.cancel();
-    this.watch = this.on ? null : watchChildren(dir, (_changed, cx, listOnce) => { this.relist(cx, listOnce()); }, this.cx);
+    this.watch = this.on ? null : watchChildren(dir, (_changed, listOnce) => {
+      // Start the shared listing here, in the watch's task: a view that starts it and closes
+      // would leave the other views waiting on it.
+      const listing = listOnce();
+      this.inbox.post("relist", cx => this.relist(cx, listing));
+    }, this.cx);
     cx.spawn(cx => this.relist(cx));
   }
 

@@ -7,21 +7,13 @@ import { homeOf } from "./paths.js";
 const localId = space => space.machine && space.id.startsWith(`${space.machine}/`) ? space.id.slice(space.machine.length + 1) : space.id;
 const notesRoot = async on => on ? `${await homeOf(on)}/.config/herdr-app/data/notes` : `${appHome()}/data/notes`;
 
-const FIND = `import os, sys
-root, suffix = sys.argv[1:]
-try:
-    names = [e.name for e in os.scandir(root) if e.is_dir(follow_symlinks=False) and e.name.endswith(suffix)]
-except FileNotFoundError:
-    names = []
-print(sorted(names)[0] if names else "")`;
-
-export async function noteFolder(space) {
+/** The space's notes folder (found by its id suffix, so a rename keeps it), and in the same
+ *  call its notes as `mode` lists them (see catalog): { dir, rows }. */
+export async function noteFolder(space, mode = "none") {
   const on = space.machine ?? null, root = await notesRoot(on);
   const suffix = `-${encodeURIComponent(localId(space))}`;
   const slug = space.name.replace(/[\/\\:*?"<>|\x00-\x1f\x7f]/g, "-").trim().replace(/^\.+$/, "").slice(0, 50) || "space";
-  const r = await exec("python3", ["-c", FIND, root, suffix], { on });
-  if (r.code !== 0) throw new Error(r.stderr.trim() || `Couldn't look for notes${on ? ` on ${on}` : ""}`);
-  return `${root}/${r.stdout.trim() || slug + suffix}`;
+  return catalog(root, on, mode, { suffix, fallback: slug + suffix });
 }
 
 // space.json is written as that machine sees the space, so its own Herdr app agrees.
@@ -58,58 +50,67 @@ export function noteFilename(input) {
   return noteFile(file) ? file : null;
 }
 
-// List metadata and a bounded first line, or look for a query without sending
-// the bodies across the bridge. Sort with filesystem precision before JSON.
+// List names, or metadata and a bounded first line, or look for a query without sending
+// the bodies across the bridge. Sort with filesystem precision before JSON. With a suffix,
+// first find the folder under root whose name ends with it.
 const CATALOG = `import json, os, stat, sys
-root, mode, query = sys.argv[1:]
-rows = []
-try:
-    entries = os.scandir(root)
-except FileNotFoundError:
-    print("[]")
-    sys.exit()
-with entries:
-    for entry in entries:
-        name = entry.name
-        if not name.lower().endswith(".md"):
-            continue
-        try:
-            info = entry.stat(follow_symlinks=False)
-            if not stat.S_ISREG(info.st_mode):
+root, suffix, fallback, mode, query = sys.argv[1:]
+if suffix:
+    try:
+        names = sorted(e.name for e in os.scandir(root) if e.is_dir(follow_symlinks=False) and e.name.endswith(suffix))
+    except FileNotFoundError:
+        names = []
+    root = os.path.join(root, names[0] if names else fallback)
+
+def notes():
+    if mode == "none":
+        return
+    try:
+        entries = os.scandir(root)
+    except FileNotFoundError:
+        return
+    with entries:
+        for entry in entries:
+            name = entry.name
+            if not name.lower().endswith(".md"):
                 continue
-            if mode == "names":
-                rows.append((name, info.st_mtime_ns, ""))
-            elif mode == "list":
-                with open(entry.path, "rb") as f:
-                    first = f.readline(4096).decode("utf-8", errors="replace")
-                rows.append((name, info.st_mtime_ns, first))
-            elif info.st_size <= 1048576:
-                with open(entry.path, encoding="utf-8", errors="replace") as f:
-                    if any(query in line.lower() for line in f):
-                        rows.append((name, 0, ""))
-        except (FileNotFoundError, IsADirectoryError, PermissionError):
-            continue
-rows.sort(key=lambda row: (-row[1], row[0].casefold(), row[0]))
-print(json.dumps([[name, ns // 1000000, first] for name, ns, first in rows]))`;
+            try:
+                info = entry.stat(follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                if mode == "names":
+                    yield name, info.st_mtime_ns, ""
+                elif mode == "list":
+                    with open(entry.path, "rb") as f:
+                        first = f.readline(4096).decode("utf-8", errors="replace")
+                    yield name, info.st_mtime_ns, first
+                elif info.st_size <= 1048576:
+                    with open(entry.path, encoding="utf-8", errors="replace") as f:
+                        if any(query in line.lower() for line in f):
+                            yield name, 0, ""
+            except (FileNotFoundError, IsADirectoryError, PermissionError):
+                continue
 
-async function catalog(dir, on, mode, query = "") {
-  const result = await exec("python3", ["-c", CATALOG, dir, mode, query], { on });
-  if (result.code !== 0) throw new Error(result.stderr.trim() || "Couldn't read notes");
-  return JSON.parse(result.stdout).filter(([file]) => noteFile(file));
+rows = sorted(notes(), key=lambda row: (-row[1], row[0].casefold(), row[0]))
+print(json.dumps({"dir": root, "rows": [[name, ns // 1000000, first] for name, ns, first in rows]}))`;
+
+async function catalog(dir, on, mode, { query = "", suffix = "", fallback = "" } = {}) {
+  const result = await exec("python3", ["-c", CATALOG, dir, suffix, fallback, mode, query], { on });
+  if (result.code !== 0) throw new Error(result.stderr.trim() || (suffix ? `Couldn't look for notes${on ? ` on ${on}` : ""}` : "Couldn't read notes"));
+  const { dir: found, rows } = JSON.parse(result.stdout);
+  return { dir: found, rows: rows.filter(([file]) => noteFile(file)) };
 }
 
-export const noteEntries = (dir, on) => catalog(dir, on, "names");
+/** The list's rows from catalog's "list" rows. */
+export const listRows = rows => rows.map(([file, modified, first]) => ({
+  file, name: noteName(file), nameKey: noteName(file).toLowerCase(),
+  detail: first.trimStart().replace(/^#{1,6}\s+/, "").trim().slice(0, 160) || `Edited ${new Date(modified).toLocaleDateString()}`,
+}));
 
-export async function noteRows(dir, on) {
-  const rows = await catalog(dir, on, "list");
-  return rows.map(([file, modified, first]) => ({
-    file, name: noteName(file), nameKey: noteName(file).toLowerCase(),
-    detail: first.trimStart().replace(/^#{1,6}\s+/, "").trim().slice(0, 160) || `Edited ${new Date(modified).toLocaleDateString()}`,
-  }));
-}
+export const noteRows = async (dir, on) => listRows((await catalog(dir, on, "list")).rows);
 
 export async function searchNotes(dir, query, on) {
-  return new Set((await catalog(dir, on, "search", query)).map(([file]) => file));
+  return new Set((await catalog(dir, on, "search", { query })).rows.map(([file]) => file));
 }
 
 // Claim the requested name, or the first free untitled name; never replace a file.

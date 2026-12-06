@@ -10,7 +10,7 @@ export const PDF = /\.pdf$/i;
 
 export const basename = p => String(p || "").split("/").filter(Boolean).pop() || "/";
 export const dirname = p => { const s = String(p).replace(/\/+$/, ""); const i = s.lastIndexOf("/"); return i > 0 ? s.slice(0, i) : "/"; };
-export const join = (dir, name) => `${dir === "/" ? "" : dir}/${name}`;
+export const join = (dir, name) => `${dir.replace(/\/+$/, "")}/${name}`;
 
 export function normalize(p) {
   const out = [];
@@ -59,8 +59,8 @@ export async function list(dir, on) {
   return out.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
 }
 
-/** One remote round trip for all the paths a visible viewer is checking. */
-export async function remoteStamps(paths, on) {
+/** "size:mtime" (or null when missing) for each path, in one process on that machine. */
+export async function stamps(paths, on) {
   const script = `import json, os, sys
 def stamp(path):
     try:
@@ -70,7 +70,7 @@ def stamp(path):
         return None
 print(json.dumps([stamp(p) for p in sys.argv[1:]]))`;
   const r = await exec("python3", ["-c", script, ...paths], { on });
-  if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot stat remote path");
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot stat the file");
   return JSON.parse(r.stdout);
 }
 
@@ -89,75 +89,63 @@ const WATCH_BUDGET = 48;
 const watches = new Map();
 const pendingWatches = new Set();
 
-async function watchFrom(entry, owner, cx, catchUp) {
+async function watchFrom(entry, cx) {
   const { dir, listeners } = entry;
-  const current = () => entry.owner === owner;
+  const live = () => watches.get(dir) === entry;
   const publish = paths => {
     let entries;
     const listing = () => entries ??= list(dir, null);
-    for (const listener of listeners) listener.act(paths, listener.cx, listing);
+    for (const listener of listeners) listener(paths, listing);
   };
-  try {
-    while (current()) {
-      let changed = [];
-      if (pendingWatches.size < WATCH_BUDGET) {
-        let watch;
-        try { watch = entry.watch = watchFolder(dir); }
-        catch { /* Large trees can exceed the host's watch limit. */ }
-        if (watch) {
-          pendingWatches.add(watch);
-          let settled = false;
-          try {
-            if (catchUp) publish([dir]);
-            changed = await watch.catch(() => []);
-            settled = true;
-          } finally {
-            if (!settled) watch.cancel();
-            pendingWatches.delete(watch);
-            if (entry.watch === watch) entry.watch = null;
-          }
+  let catchUp = false;
+  while (live()) {
+    let changed = [];
+    if (pendingWatches.size < WATCH_BUDGET) {
+      let watch;
+      try { watch = entry.watch = watchFolder(dir); }
+      catch { /* Large trees can exceed the host's watch limit. */ }
+      if (watch) {
+        pendingWatches.add(watch);
+        let settled = false;
+        try {
+          if (catchUp) publish([dir]);
+          changed = await watch.catch(() => []);
+          settled = true;
+        } finally {
+          if (!settled) watch.cancel();
+          pendingWatches.delete(watch);
+          if (entry.watch === watch) entry.watch = null;
         }
       }
-      if (!current()) return;
-      // macOS watches recursively; only the listed folder and its direct children matter.
-      const near = changed.length ? changed.filter(c => c === dir || dirname(c) === dir) : [dir];
-      if (near.length) publish(near);
-      catchUp = !changed.length;
-      if (catchUp) await cx.sleep(10000);
     }
-  } finally {
-    if (entry.owner === owner) {
-      entry.owner = null;
-      entry.watch = null;
-    }
+    if (!live()) return;
+    // macOS watches recursively; only the listed folder and its direct children matter.
+    const near = changed.length ? changed.filter(c => c === dir || dirname(c) === dir) : [dir];
+    if (near.length) publish(near);
+    catchUp = !changed.length;
+    if (catchUp) await cx.sleep(10000);
   }
 }
 
-/** Subscribe with the view's retained init context. Call pulse from that view
- *  if the watch needs to move to a new owner after a close. */
+/** Calls act(paths, listing) when the folder or one of its direct children changes; listing()
+ *  lists the folder once for every listener. One watch per folder serves every view, in a task
+ *  no view owns, so closing the view that started it leaves the others watching. act runs in
+ *  that task: it hands view work to the view's Inbox. */
 export function watchChildren(dir, act, cx) {
   let entry = watches.get(dir);
-  if (!entry) watches.set(dir, entry = { dir, listeners: new Set(), watch: null, owner: null });
-  const listener = { act, cx };
-  const pulse = cx => {
-    if (entry.owner || !entry.listeners.has(listener)) return;
-    entry.owner = listener;
-    const catchUp = Boolean(entry.started);
-    entry.started = true;
-    cx.spawn(cx => watchFrom(entry, listener, cx, catchUp));
-  };
-  entry.listeners.add(listener);
-  pulse(cx);
-  return { pulse, cancel() {
-    if (!entry.listeners.delete(listener)) return;
-    if (entry.owner === listener) {
-      entry.owner = null;
-      if (entry.watch) {
-        pendingWatches.delete(entry.watch);
-        entry.watch.cancel();
-        entry.watch = null;
-      }
+  if (entry) entry.listeners.add(act);
+  else {
+    watches.set(dir, entry = { dir, listeners: new Set([act]), watch: null });
+    // Host calls belong to the view whose call made them; start from an owner-less timer.
+    cx.timer.after(0, cx => cx.spawn(cx => watchFrom(entry, cx)), { owner: null });
+  }
+  return { cancel() {
+    if (!entry.listeners.delete(act) || entry.listeners.size) return;
+    watches.delete(dir);
+    if (entry.watch) {
+      pendingWatches.delete(entry.watch);
+      entry.watch.cancel();
+      entry.watch = null;
     }
-    if (!entry.listeners.size) watches.delete(dir);
   } };
 }
