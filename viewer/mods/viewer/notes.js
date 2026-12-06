@@ -1,5 +1,5 @@
 import { div } from "gpui-kit";
-import { v_flex, h_flex, Input, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
+import { v_flex, h_flex, Input, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { checking, closeOverlay, focused, layout, notify, run, shared, setShared, spaces, theme, settings } from "herdr";
 import { basename, join, layoutNode, watchChildren } from "./paths.js";
 import { createNote, noteEntries, noteFile, noteFilename, noteFolder, noteName, noteRows, searchNotes, prepareNoteFolder, renameNote, trashNote } from "./notes-storage.js";
@@ -10,7 +10,7 @@ import { SavedFile } from "./edit-buffer.js";
 import { openNoteMenu } from "./menu.js";
 import { openAsTab, openAsTabButton } from "./move-to-tab.js";
 import { openPopout, popoutButton, popoutButtons, popoutEscape, popoutFrame, popoutSize, POPOUT_HEADER } from "./popout.js";
-import { inputClipboard } from "./shortcuts.js";
+import { inputClipboard, lineInput } from "./shortcuts.js";
 import Viewer from "./viewer.js";
 
 const HEADER = 32;
@@ -38,12 +38,11 @@ const openNotesPopout = (props = {}) =>
 class NotesList {
   initList(cx) {
     this.cx = cx;
-    this.renameInput = InputState.new();
+    this.renameInput = lineInput();
     this.renameFocus = cx.focus_handle();
     this.renameInput.on("submit", (_e, cx) => this.submitRename(cx));
-    this.search = InputState.new({ placeholder: "Search notes" });
     this.scroll = VirtualListScrollHandle.new();
-    this.search.on("change", (_e, cx) => {
+    this.search = lineInput({ placeholder: "Search notes" }, cx => {
       this.scroll.scroll_to_item(0);
       this.queueSearch(this.state, cx);
     });

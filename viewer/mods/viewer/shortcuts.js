@@ -1,3 +1,4 @@
+import { InputState } from "gpui-base";
 import { window } from "herdr";
 
 const DOCUMENT = "ViewerDocument";
@@ -62,4 +63,30 @@ export function inputClipboard(el, state) {
       if (text) state.replace(text);
     },
   });
+}
+
+// Text copied from a terminal often arrives hard-wrapped with an indent, as an agent's TUI
+// prints a long path: "…/meridian-flow\n  -docs/…". A one-line input drops the newline and
+// keeps the indent, so a paste goes back in with each line break and the spaces around it
+// removed. `change(cx)` runs after every edit. A state has one handler per event, so callers
+// don't register their own "change".
+export function lineInput(options, change) {
+  const state = InputState.new(options);
+  let last = state.value();
+  state.on("change", (_e, cx) => {
+    const before = last, now = state.value();
+    last = now;
+    const clip = now.length - before.length === 1 ? undefined : cx.read_from_clipboard();
+    if (clip && /[\r\n]/.test(clip)) {
+      const flat = clip.replace(/[\r\n]/g, ""), joined = clip.replace(/[^\S\r\n]*[\r\n]+[^\S\r\n]*/g, "");
+      const end = state.selected_range().end, start = end - flat.length;
+      if (joined !== flat && start >= 0 && now.slice(start, end) === flat) {
+        last = now.slice(0, start) + joined + now.slice(end);
+        state.set_value(last);
+        state.set_selected_range({ start: start + joined.length, end: start + joined.length });
+      }
+    }
+    change?.(cx);
+  });
+  return state;
 }

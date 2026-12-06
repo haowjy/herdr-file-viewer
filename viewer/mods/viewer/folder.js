@@ -3,11 +3,12 @@
 // It keeps itself current: a watch on this computer, `relist` from the owner's poll elsewhere.
 // The owner decides what a chosen file does and draws it.
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { shared, setShared, openOverlay } from "herdr";
 import { PAGE, basename, join, dirname, normalize, expand, isFile, list, watchChildren, where } from "./paths.js";
 import { button, iconFor, searchField } from "./ui.js";
 import { pasteInto, pasteKey } from "./clipboard.js";
+import { lineInput } from "./shortcuts.js";
 
 const MAX_ROWS = 500; // a folder's rows drawn, as in Herdr's Files panel
 const SHOW_HIDDEN = "viewer.showHidden"; // shared: false hides dotfiles; unset (default) shows them
@@ -28,8 +29,7 @@ export class Folder {
     this.scroll = VirtualListScrollHandle.new();
     this.dir = null; this.entries = null; this.error = null; this.watch = null; this.browseId = 0; this.goId = 0;
     // Typing filters the list; a path (~/…, /…) and Enter moves the list there.
-    this.find = InputState.new({ placeholder: "Filter, or go to ~/…" });
-    this.find.on("change", (_e, cx) => cx.notify());
+    this.find = lineInput({ placeholder: "Filter, or go to ~/…" }, cx => cx.notify());
     this.find.on("submit", (_e, cx) => this.go(cx));
   }
 

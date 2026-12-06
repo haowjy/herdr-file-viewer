@@ -1,12 +1,12 @@
 // The open popup: docs, pages and localhost URLs the focused terminal printed, newest first.
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, Input } from "gpui-base";
 import { focused, panes, spaces, hc, exec, theme, checking, closeOverlay, setShared, terminalRows, window } from "herdr";
 import { PAGE, basename, dirname, normalize, expand, homeOf, where } from "./paths.js";
 import { openAny, openDoc, OPEN_HERE } from "./pages.js";
 import { runningRows } from "./serving.js";
 import { iconFor } from "./ui.js";
-import { bindShortcuts, inputClipboard } from "./shortcuts.js";
+import { bindShortcuts, inputClipboard, lineInput } from "./shortcuts.js";
 
 const PATH = /(?:~|\.{0,2})?\/?[\w@.+~-]+(?:\/[\w@.+-]+)*\.(?:md|mdx|markdown|html?)(?![\w/])/gi;
 const URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?![:\w<])[^\s)"'<>\]]*/gi; // not "localhost:<port>"
@@ -395,9 +395,8 @@ export default class Picker {
     this.index = null; // null while building; an empty path means the build failed
     this.at = 0; this.filter = ""; this.results = []; this.queryId = 0;
     this.status = terminal ? "Reading the terminal…" : "Search project docs, or type a path";
-    this.input = InputState.new({ placeholder: "Search docs, or type a path (~/…)" });
+    this.input = lineInput({ placeholder: "Search docs, or type a path (~/…)" }, cx => this.refresh(cx));
     bindShortcuts(cx);
-    this.input.on("change", (_e, cx) => this.refresh(cx));
     this.input.on("submit", (_e, cx) => this.choose(this.results[this.at], "enter", cx));
     this.input.focus();
     this.handle = cx.focus_handle();
