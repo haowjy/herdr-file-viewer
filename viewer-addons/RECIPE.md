@@ -35,7 +35,7 @@ Three small clones of Herdr's own panels, plus a cloned layout that uses them. T
 - These are clones of shipped code at version 0.1.20, recorded in each `mod.json` and the layout's `cloned_from`. Herdr replaces shipped mods and layouts at startup but leaves clones alone. After upgrading Herdr, re-clone and redo these changes to pick up newer shipped code.
 - Names must stay unique. If `viewer-tabs`, `viewer-files`, `viewer-new-menu` or `dock-main` already exist, rename every reference together: the layout's `mod` values, `openOverlay` mod names and the mods' own asset paths.
 - The mailbox lives in the VM so a panel mounting for the first time gets the click and a restart cannot replay it.
-- A popup needs its height up front. `viewer-menu` always draws three rows and `viewer-files` sizes its popup to `rows * 30 + 8`; changing the menu's row count means changing both.
+- A popup needs its height up front. The viewer's `menu` mode always draws three rows for a file and `viewer-files` sizes its popup to `rows * 30 + 8`; changing the menu's row count means changing both.
 - The Doc… row's props must stay in step with `DocTab.toTab()` in the core piece's `doc-tab.js`, or blank docs will behave differently depending on how they were opened.
 - This piece does nothing without the `viewer` mod installed. It does not switch layouts for you.
 
