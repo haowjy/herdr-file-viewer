@@ -9,7 +9,7 @@ to add to it. Each piece's `RECIPE.md` says how it is built.
 Whatever the viewer does, it uses the least CPU, memory, disk, network and processes it can,
 on every machine it touches: the Mac running Herdr and each remote machine it reaches over
 `hc exec --on` (the page server, file reads, stat polling). When a feature and efficiency
-conflict, efficiency wins: pick the cheaper design, or ask before paying the cost.
+conflict, efficiency wins: pick the cheaper design, or ask Jimmy before paying the cost.
 
 The viewer runs next to the user's terminals and agents all day, so every cost it adds lands
 in a window the user is typing into or on a machine their agents are working on:
