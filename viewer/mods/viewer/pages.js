@@ -1,9 +1,10 @@
 // Opening things: docs as Herdr tabs, pages and URLs in the browser.
 //
 // Remote pages: one page server per machine, started when the person asks and stopped by
-// them or after an hour without requests; each tunnel stops after an hour without traffic. Every page it serves shares one origin, so any page can fetch whatever the server
-// hands out; it hands out only what's under the folders the person opened a page from (the
-// page's git repo, else its folder), as VS Code limits webviews to their localResourceRoots.
+// them or after an hour without requests; each tunnel stops after an hour without traffic.
+// Every page it serves shares one origin, so any page can fetch whatever the server hands out;
+// it hands out only what's under the folders the person opened a page from (the page's git
+// repo, else its folder), as VS Code limits webviews to their localResourceRoots.
 // The allowed folders are a file on that machine (ROOTS) the server (server.py) re-reads per
 // request and empties when it starts. Below an allowed folder: web files only, no hidden paths
 // (.env, .git) except .context, symlinks judged by where they lead, no folder listings, and
@@ -51,8 +52,10 @@ export const serverOn = on => served().find(s => s.kind === "server" && s.on ===
 export async function stop(item) {
   const tunnels = item.kind === "server" ? served().filter(t => t.kind === "tunnel" && t.on === item.on && t.port === item.port) : [];
   for (const t of [item, ...tunnels]) {
+    // Exit 3 (not_found) means the terminal is gone: a --rm terminal is removed the moment
+    // its program ends, so a kill that worked reports it too.
     const r = await hc(["kill", t.address]);
-    if (r.code !== 0) notify({ title: "Could not stop", body: (r.stdout + r.stderr).trim(), level: "error" });
+    if (r.code !== 0 && r.code !== 3) notify({ title: "Could not stop", body: (r.stdout + r.stderr).trim(), level: "error" });
   }
 }
 
@@ -76,7 +79,8 @@ async function tunnel(on, port) {
     "--label", `viewer.port=${port}`, "--label", `viewer.local=${local}`,
     // ChannelTimeout global closes every channel after IDLE seconds without traffic on any; the
     // remote `cat` is the session whose close ends ssh (with -N it would stay up with no channels).
-    // An older ssh ignores the option and runs until stopped.
+    // global needs OpenSSH 9.7; 9.6 reads it as a channel type no channel has, and an older ssh
+    // skips the option (IgnoreUnknown): either way the tunnel runs until stopped.
     "--", "ssh", "-o", "IgnoreUnknown=ChannelTimeout", "-o", `ChannelTimeout=global=${IDLE}`,
     "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `${local}:127.0.0.1:${port}`, m.target, "exec cat >/dev/null"]);
   const ok = await exec("sh", ["-c", 'for i in $(seq 50); do nc -z 127.0.0.1 "$1" && exit 0; sleep 0.1; done; exit 1', "doc", String(local)]);

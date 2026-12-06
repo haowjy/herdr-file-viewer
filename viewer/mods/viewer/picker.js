@@ -513,10 +513,10 @@ export default class Picker {
         const { rows: [path, projectRoot], partial } = await pickerExec(this.on, "build", spec);
         if (!path) throw new Error("Missing index path");
         this.index = { path, partial, focus: projectRoot || this.focus };
-        if (this.closed) return;
       } catch {
         this.index = { path: "", partial: true, focus: this.focus };
       }
+      if (this.closed) return; // closing may kill the build: don't start a search for it
       if (this.filter.trim() && !this.pathQuery(this.filter)) this.refresh(cx);
     });
   }
