@@ -47,7 +47,7 @@ in a window the user is typing into or on a machine their agents are working on:
   machine; batch them, and never put one on a keystroke or a frame. Leave nothing running
   there that the user isn't using: stop watches and checks when their view goes, and let
   servers and tunnels stop themselves once nothing uses them (an hour without traffic; a
-  tunnel needs ssh 9.7+ for that and otherwise runs until stopped).
+  tunnel needs this Mac's ssh to be OpenSSH 9.7+ for that, and otherwise runs until stopped).
 - **Measure.** For a change that touches open, render, typing or polling, compare open time,
   keystroke latency and memory before and after on a large file (400k–900k characters) and
   report the numbers.

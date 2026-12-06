@@ -66,7 +66,8 @@ async function start(args) {
 }
 // The local port for a tunnel: `want` if it's free, else any. Free means on 127.0.0.1, where the
 // tunnel listens, and on ::1, because a browser opening `localhost` tries ::1 first and a
-// process holding that port there would get the page instead of the tunnel.
+// process holding that port there would get the page instead of the tunnel. The probe sockets
+// don't set SO_REUSEADDR: with it, macOS lets the bind past a listener on 0.0.0.0 or [::].
 const PICK_PORT = `import errno, socket, sys
 def free(port):
     for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
