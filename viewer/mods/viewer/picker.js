@@ -413,7 +413,7 @@ export default class Picker {
     this.terminal = terminal;
     this.focus = cwd ?? ""; // the focused project wins ranking ties
     this.printed = terminal ? null : [];
-    this.index = null; // null while building; an empty path means the build failed
+    this.index = null; // null until a search builds it; an empty path means the build failed
     this.at = 0; this.filter = ""; this.results = []; this.queryId = 0;
     this.status = terminal ? "Reading the terminal…" : "Search project docs, or type a path";
     this.input = InputState.new({ placeholder: "Search docs, or type a path (~/…)" });
@@ -453,11 +453,18 @@ export default class Picker {
       if (!this.closed && !this.pathQuery(this.filter)) this.refresh(cx);
     });
 
-    const roots = [...new Set([cwd,
+    this.roots = [...new Set([cwd,
       ...spaces().filter(s => (s.machine ?? null) === this.on).map(s => s.folder)])].filter(Boolean);
+  }
+
+  // The index costs a walk of every root on that machine: build it only for a search, not for
+  // Enter on a terminal entry or a typed path. Later searches wait for this one build.
+  buildIndex(cx) {
+    if (this.building || checking()) return;
+    this.building = true;
     cx.spawn(async cx => {
       try {
-        const { rows: [path, projectRoot], partial } = await pickerExec(this.on, "build", ...roots);
+        const { rows: [path, projectRoot], partial } = await pickerExec(this.on, "build", ...this.roots);
         if (!path) throw new Error("Missing index path");
         this.index = { path, partial, focus: projectRoot || this.focus };
         if (this.closed) return;
@@ -490,7 +497,8 @@ export default class Picker {
       this.status = pq ? "Listing…" : index ? "Matching…" : "Indexing projects…";
     }
     cx.notify();
-    if (!query || (!pq && !index)) return;
+    if (!query) return;
+    if (!pq && !index) return this.buildIndex(cx);
 
     cx.spawn(async cx => {
       await cx.sleep(100); // debounce both typed and programmatic changes
