@@ -45,8 +45,9 @@ in a window the user is typing into or on a machine their agents are working on:
   watchers between views of the same folder, and run one external process where one will do.
 - **Remote is the slow path.** Each `hc exec --on` is a round trip and a process on the other
   machine; batch them, and never put one on a keystroke or a frame. Leave nothing running
-  there that the user isn't using: stop servers, watchers and child processes when their view
-  closes or Herdr quits.
+  there that the user isn't using: stop watches and checks when their view goes, and let
+  servers and tunnels stop themselves once nothing uses them (an hour without traffic; a
+  tunnel needs ssh 9.7+ for that and otherwise runs until stopped).
 - **Measure.** For a change that touches open, render, typing or polling, compare open time,
   keystroke latency and memory before and after on a large file (400k–900k characters) and
   report the numbers.
@@ -61,7 +62,8 @@ in a window the user is typing into or on a machine their agents are working on:
   `writeTextFile`; remote writes compare, write a temp file and `os.replace` on that machine.
 - **Nothing listens beyond 127.0.0.1**, and the page server hands out only web files under
   the folders the person opened a page from (the page's repo, else its folder), never a whole
-  home or `/`. The tunnels' local ends rely on ssh's default loopback bind.
+  home or `/`. Tunnels bind `127.0.0.1` themselves, so an ssh config with `GatewayPorts yes`
+  can't open them to the network.
 - **The picker never indexes a whole home or `/`**, even when a space is opened there.
 - **Nothing outlives its use on a remote.** Stamp checks run only for a shown remote file or
   folder; the page server and each tunnel stop themselves after an hour unused, whether or not
