@@ -2,10 +2,10 @@
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, Editor } from "gpui-base";
 import { theme, notify, openOverlay, window } from "herdr";
-import { DOC, PAGE, IMG, PDF, basename, dirname, normalize, expand, watchChildren, previewable, remoteStamps } from "./paths.js";
-import { openUrl, openExternal, openPage } from "./pages.js";
+import { DOC, PAGE, IMG, PDF, basename, dirname, normalize, expand, watchChildren, previewable, stamps } from "./paths.js";
+import { openDoc, openUrl, openExternal, openPage } from "./pages.js";
 import { imageFor, drawImages, forgetImages } from "./image.js";
-import { button } from "./ui.js";
+import { button, Inbox } from "./ui.js";
 import { segments, drawDiagrams, code, prepareYaml, toggleYaml, releaseParts, renderParts,
   PreviewLayout, PART_PADDING, table, online, rememberOnline } from "./document.js";
 import { SavedFile } from "./edit-buffer.js";
@@ -80,24 +80,9 @@ export default class Viewer {
   init(host, cx) {
     this.host = host;
     this.cx = cx;
+    this.inbox = host.inbox ?? new Inbox(cx);
     this.focus = cx.focus_handle();
     bindShortcuts(cx);
-    cx.timer.every(300, cx => {
-      this.host.localWatch?.(cx);
-      const visit = this.visit;
-      visit?.watch?.pulse(cx);
-      if (visit?.edit) this.sync(visit, cx);
-    });
-    cx.timer.every(80, cx => {
-      const visit = this.visit;
-      if (visit?.mode === "preview" && this.visible() && visit.layout.sync()) cx.notify();
-    });
-    if (host.remoteVisible) cx.timer.every(1000, cx => this.poll(cx));
-  }
-
-  visible() {
-    if (!window()?.visible) return false;
-    return this.host.visible?.() ?? this.host.remoteVisible?.() ?? this.host.current?.() ?? true;
   }
 
   visit = null;
@@ -110,6 +95,7 @@ export default class Viewer {
     if (!visit) return;
     this.remember(visit);
     this.visit = null;
+    this.stopPoll();
     visit.watch?.cancel();
     visit.drawSignal?.abort();
     visit.drawSignal = null;
@@ -132,6 +118,15 @@ export default class Viewer {
     visit.edit.detachEditor(editor);
     visit.editor = null;
     editor.release();
+  }
+
+  /** Open as tab: leave this view (after Save / Discard / Stay), open the file in a tab. */
+  openAsTab(leave, cx) {
+    const { file, on } = this;
+    this.guardNav(cx => {
+      leave(cx);
+      openDoc(file, on, "tab");
+    }, cx);
   }
 
   guardNav(action, cx) {
@@ -161,10 +156,11 @@ export default class Viewer {
         on, layout: new PreviewLayout({ inset: this.host.inset ?? 28, section }),
         mode: mode === "preview" && previewable(file) ? "preview" : mode === "edit" ? "edit" : defaultMode,
         cursor: target ? text => lineOffset(text, target) : null, focus, prepareWrite,
+        // Another view of the same buffer changed it, or a buffer operation finished.
+        wake: () => this.inbox.post("sync", cx => { if (this.visit === visit) this.sync(visit, cx); }),
       };
       if (!PDF.test(file) && !IMG.test(file)) visit.edit = SavedFile.acquire(file, visit, { on, allowMissing, prepareWrite });
       if (focus && visit.mode !== "edit") this.focus.focus();
-      this.nextPoll = 0;
       this.reload(cx);
       this.watch(visit);
       changed?.(cx);
@@ -174,12 +170,17 @@ export default class Viewer {
   watch(visit) {
     if (visit.on) return;
     const dir = dirname(visit.file);
-    visit.watch = watchChildren(dir, (paths, cx) => {
+    visit.watch = watchChildren(dir, paths => {
       if (this.visit !== visit) return;
-      if (paths.includes(visit.file) || paths.includes(dir)) { this.reload(cx); return; }
-      if (!paths.some(path => IMG.test(path)) || !visit.parts?.some(part => part.img)) return;
-      forgetImages(visit.file, visit.on);
-      this.images(visit, cx, true);
+      if (paths.includes(visit.file) || paths.includes(dir)) {
+        this.inbox.post("reload", cx => { if (this.visit === visit) this.reload(cx); });
+      } else if (paths.some(path => IMG.test(path)) && visit.parts?.some(part => part.img)) {
+        this.inbox.post("images", cx => {
+          if (this.visit !== visit || !visit.parts) return;
+          forgetImages(visit.file, visit.on);
+          this.images(visit, cx, true);
+        });
+      }
     }, this.cx);
   }
 
@@ -194,32 +195,76 @@ export default class Viewer {
     localStorage.setItem(SECTIONS, JSON.stringify(saved.slice(-200)));
   }
 
+  // A remote file or folder has no watch: check its stamps while it is shown, about every
+  // 4 s while the window is active and every 20 s while it isn't. Called from render, whose
+  // reads (window, focus, layout) render the view again when it is shown or the window wakes.
+  armPoll(cx) {
+    const host = this.host;
+    if (!host.remoteVisible || (!this.visit?.on && !host.remoteFolder?.()?.on)) return;
+    const win = window();
+    if (!win?.visible || !host.remoteVisible()) return;
+    const active = win.active;
+    // A check in flight re-arms when it ends, for the window and file as they are then:
+    // never two at once, even when stopPoll ran for a file switch during it.
+    if (this.polling || this.pollTimer?.active === active) return;
+    this.pollTimer?.task.cancel();
+    const last = this.polled?.active === active ? this.polled.at : -Infinity;
+    this.pollTimer = { active, task: cx.timer.after(Math.max(0, last + (active ? 3900 : 19900) - Date.now()), cx => {
+      this.pollTimer = null;
+      this.polling = true;
+      cx.spawn(async cx => {
+        await this.poll(cx);
+        this.polling = false;
+        this.armPoll(cx);
+      });
+    }) };
+  }
+
+  stopPoll() {
+    this.pollTimer?.task.cancel();
+    this.pollTimer = null;
+    this.polled = null;
+  }
+
   async poll(cx) {
     const visit = this.visit, folder = this.host.remoteFolder?.();
-    const on = visit?.on ?? folder?.on, win = on ? window() : null;
-    if (!win?.visible || !this.host.remoteVisible()) {
-      this.nextPoll = 0;
-      return;
-    }
-    if (this.polling || (Date.now() < this.nextPoll && this.pollActive === win.active)) return;
+    const on = visit?.on ?? folder?.on;
+    if (!on || !window()?.visible || !this.host.remoteVisible()) return;
     const file = visit?.on && !PDF.test(visit.file) ? visit.file : null;
     const dir = folder?.on === on ? folder.dir : null;
     if (!file && !dir) return;
-    this.polling = true;
-    this.pollActive = win.active;
-    this.nextPoll = Date.now() + (win.active ? 3900 : 19900);
+    this.polled = { at: Date.now(), active: window().active };
     try {
-      const stamps = await remoteStamps([file, dir].filter(Boolean), on);
+      const now = await stamps([file, dir].filter(Boolean), on);
       if (!window()?.visible || !this.host.remoteVisible()) return;
-      if (file && this.visit === visit && visit.file === file && visit.stamp !== stamps[0]) {
-        visit.stamp = stamps[0];
+      if (file && this.visit === visit && visit.file === file && visit.stamp !== now[0]) {
+        visit.stamp = now[0];
         this.reload(cx);
       }
       if (dir && folder.dir === dir && folder.on === on && this.host.remoteFolder?.() === folder)
-        folder.revalidate(stamps.at(-1), cx);
+        folder.revalidate(now.at(-1), cx);
     } catch {
       // A disconnected machine isn't a file change; try again next poll.
-    } finally { this.polling = false; }
+    }
+  }
+
+  // Preview lays out only the parts near the viewport. Follow the scroll offset while it
+  // moves (wheel, scrollbar drag, a reveal), then stop.
+  followScroll(cx) {
+    if (this.scrolling) { this.scrolling.still = 0; return; }
+    const follow = this.scrolling = { still: 0, y: undefined };
+    follow.task = cx.timer.every(80, cx => {
+      const visit = this.visit, layout = visit?.mode === "preview" ? visit.layout : null;
+      const y = layout?.scroll?.offset().y, reveal = layout?.pendingReveal;
+      if (layout?.sync()) cx.notify();
+      const moving = layout && (y !== follow.y || (reveal && reveal.stage !== "seek"));
+      follow.y = y;
+      if (moving) follow.still = 0;
+      else if (++follow.still >= 6) {
+        follow.task.cancel();
+        if (this.scrolling === follow) this.scrolling = null;
+      }
+    });
   }
 
   reload(cx) {
@@ -243,9 +288,10 @@ export default class Viewer {
         visit.img = img; visit.error = error;
         if (changed) cx.notify();
       } else {
-        const changed = await edit.load();
+        await edit.load();
         if (!current()) return;
-        if (changed || !on) this.sync(visit, cx);
+        // Unchanged can still be news here: another view may have loaded the shared buffer.
+        this.sync(visit, cx);
         // A watch can invalidate inline images without changing the doc text.
         if (!on && visit.previewText === edit.value && visit.parts?.some(part => part.img)) this.images(visit, cx, true);
       }
@@ -323,9 +369,8 @@ export default class Viewer {
       const md = DOC.test(file);
       const editor = visit.editor = code(file, text, { readonly: false, soft_wrap: md, folding: !md });
       edit.attachEditor(editor);
-      const changed = cx => { if (this.visit === visit) this.sync(visit, cx); };
       editor.on("change", (_e, cx) => {
-        if (visit.editor === editor && this.visit === visit) edit.edited(editor, cx, this.host.autosave, changed);
+        if (visit.editor === editor && this.visit === visit) edit.edited(editor, cx, this.host.autosave);
       });
       editor.on("focus", () => {
         visit.edit.syncEditors();
@@ -562,6 +607,7 @@ export default class Viewer {
         }));
     }
     if (!visit.parts) return note("Loading…");
+    const follow = (_e, cx) => this.followScroll(cx);
     return wrap(renderParts(visit.layout, {
       link: (url, cx) => this.link(url, cx),
       openContext: (src, cx) => this.inlineContext(src, cx),
@@ -573,12 +619,18 @@ export default class Viewer {
         else if (visit.selection?.part === part) visit.selection = null;
       },
       choose: (yes, always, cx) => { if (always) rememberOnline(); this.online = yes; cx.spawn(cx => this.draw(visit, cx)); },
-    }, t));
+    }, t).on_scroll_wheel(follow).on_mouse_down("left", follow)
+      .on_mouse_move((e, cx) => { if (e.pressed_button === "left") this.followScroll(cx); }));
   }
 
   render(cx, around = body => body) {
+    this.inbox.run(cx);
     const t = theme(), visit = this.visit;
-    if (visit?.parts) visit.layout.applyReveal();
+    if (visit?.parts) {
+      visit.layout.applyReveal();
+      if (visit.layout.pendingReveal) this.followScroll(cx);
+    }
+    this.armPoll(cx);
     const surface = v_flex().id("viewer").size_full().min_h(0)
       .bg(t.background).text_color(t.foreground).text_size(13).track_focus(this.focus)
       .on_mouse_down("left", () => this.host.interacted?.())

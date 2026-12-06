@@ -1,4 +1,5 @@
-import { appHome, closeOverlay, exec, notify } from "herdr";
+import { mkdir, readFile, unlink } from "fs/promises";
+import { appHome, closeOverlay, exec, notify, window } from "herdr";
 import { basename } from "./paths.js";
 import { cacheFor } from "./image.js";
 
@@ -48,29 +49,37 @@ elif command -v xclip >/dev/null 2>&1; then
   xclip -selection clipboard -t "$2" -i "$1"
 else printf '%s\n' 'No image clipboard tool here' >&2; exit 1
 fi`;
-const MIME = { jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
+const MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
   svg: "image/svg+xml", bmp: "image/bmp", ico: "image/x-icon" };
+
+// From the file's first bytes, else its extension (a file outside the readable roots).
+async function imageType(path) {
+  const b = await readFile(path).catch(() => null);
+  const ascii = (start, end) => b ? String.fromCharCode(...b.subarray(start, end)) : "";
+  if (ascii(0, 8) === "\x89PNG\r\n\x1a\n") return "image/png";
+  if (b?.[0] === 0xff && b[1] === 0xd8) return "image/jpeg";
+  if (/^GIF8[79]a$/.test(ascii(0, 6))) return "image/gif";
+  if (ascii(8, 12) === "WEBP") return "image/webp";
+  return MIME[(/\.([a-z0-9]+)$/i.exec(path)?.[1] ?? "").toLowerCase()] ?? "image/png";
+}
+
 export async function copyImage(path, on) {
-  const dir = `${appHome()}/data/images`, png = `${dir}/clip-${Date.now()}-${Math.random().toString(36).slice(2)}.png`;
+  let png = null;
   try {
-    const at = on ? (await cacheFor(path, on)).local : path;
-    await exec("mkdir", ["-p", dir]);
-    const hasSips = (await exec("sh", ["-c", "command -v sips >/dev/null 2>&1 && printf yes || printf no"])).stdout === "yes";
-    const conv = hasSips ? await exec("sips", ["-s", "format", "png", at, "--out", png]) : { code: 1 };
-    const use = conv.code === 0 ? png : at;
-    let mime = "image/png";
-    if (conv.code !== 0) {
-      const mt = await exec("file", ["--mime-type", "-b", use]).catch(() => ({ code: 1, stdout: "" }));
-      if (mt.code === 0 && mt.stdout.trim()) mime = mt.stdout.trim();
-      else {
-        const det = await exec("python3", ["-c", "import sys; b=open(sys.argv[1],'rb').read(12); print('image/png' if b[:8]==b'\\x89PNG\\r\\n\\x1a\\n' else 'image/jpeg' if b[:2]==b'\\xff\\xd8' else 'image/gif' if b[:6] in (b'GIF87a',b'GIF89a') else 'image/webp' if b[8:12]==b'WEBP' else 'unknown'", use]).catch(() => ({ code: 1, stdout: "" }));
-        mime = det.code === 0 && det.stdout.trim() && det.stdout.trim() !== "unknown" ? det.stdout.trim()
-          : MIME[(/\.([a-z0-9]+)$/i.exec(use)?.[1] ?? "").toLowerCase()] ?? "image/png";
-      }
+    let use = on ? (await cacheFor(path, on)).local : path;
+    let mime = await imageType(use);
+    // macOS's clipboard takes PNG here: convert anything else with sips.
+    if (mime !== "image/png" && window()?.platform === "macos") {
+      const dir = `${appHome()}/data/images`;
+      await mkdir(dir, { recursive: true });
+      png = `${dir}/clip-${Date.now()}-${Math.random().toString(36).slice(2)}.png`;
+      const conv = await exec("sips", ["-s", "format", "png", use, "--out", png]);
+      if (conv.code !== 0) throw new Error(conv.stderr.trim() || "Couldn't convert the image to PNG");
+      use = png; mime = "image/png";
     }
     const r = await exec("sh", ["-c", CLIP, "doc", use, mime]);
     if (r.code !== 0) throw new Error(r.stderr.trim() || "Clipboard write failed");
     notify({ title: "Image copied", body: basename(path), level: "success", timeout: 2000 });
   } catch (e) { notify({ title: "Couldn't copy image", body: e.message ?? String(e), level: "error" }); }
-  finally { await exec("rm", ["-f", png]); }
+  finally { if (png) await unlink(png).catch(() => {}); }
 }

@@ -2,7 +2,7 @@ import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { run, panes, spaces, props, shared, setShared, focused, settings } from "herdr";
 import { basename, dirname, homeOf, join } from "./paths.js";
-import { openDoc, serverOn, OPEN_HERE } from "./pages.js";
+import { openDoc, serverOn } from "./pages.js";
 import { button, copyPath, crumbs } from "./ui.js";
 import { Folder } from "./folder.js";
 import { serveRow } from "./serving.js";
@@ -31,6 +31,15 @@ export function showingDocs(path, on = null) {
   });
 }
 
+/** The picker chose a file while this pane's Viewer was under it: take its place, like a
+ *  sidebar click. False when no Viewer is bound to that pane. */
+export function openHere(pane, path, on) {
+  const tab = tabs.get(pane);
+  if (!tab) return false;
+  tab.doc.inbox.post("open-here", cx => tab.open(path, cx, { on }));
+  return true;
+}
+
 export function closeDormantDocs(path, on = null) {
   for (const { pane } of showingDocs(path, on)) if (!tabs.has(pane)) run("pane.close", { pane });
 }
@@ -47,7 +56,6 @@ export default class DocTab {
         this.folder.entries ? "Choose a file from the folder list" : "Loading…"),
       link: (path, cx) => this.open(path, cx),
       interacted: () => this.bindPane(this.myPane()?.pane),
-      localWatch: cx => this.folder?.watch?.pulse(cx),
       remoteVisible: () => this.showing(),
       remoteFolder: () => this.folder?.on && this.showSide() ? this.folder : null,
       renamed: (from, to) => {
@@ -65,8 +73,8 @@ export default class DocTab {
     const viewers = pane ? [] : panes().filter(v => v.mod === "viewer");
     this.launch = { original: p.file ?? null, file: p.file ?? null, on: p.on ?? null };
     this.bindPane(pane ?? (viewers.length === 1 ? viewers[0].pane : null));
-    this.lastNav = shared(OPEN_HERE)?.seq ?? null;
     this.folder = new Folder(p.on ?? null, {
+      inbox: this.doc.inbox,
       open: (path, cx) => this.open(path, cx),
       listed: (entries, cx) => {
         const readme = !this.empty && !this.doc.file && entries.find(x => !x.dir && /^readme\.(md|mdx|markdown)$/i.test(x.name));
@@ -155,17 +163,6 @@ export default class DocTab {
       run("tab.rename", { id: me.tab, name: basename(this.doc.file) });
   }
 
-  // A file picked in the picker while this pane was focused: take its place, like a sidebar click.
-  openHere(cx) {
-    const nav = shared(OPEN_HERE);
-    if (!nav || !this.pane || nav.seq === this.lastNav) return;
-    this.lastNav = nav.seq;
-    if (nav.pane !== this.pane) return;
-    cx.timer.after(0, cx => {
-      this.open(nav.path, cx, { on: nav.on ?? null, line: nav.line });
-    });
-  }
-
   header(visit, t, mark) {
     const file = visit?.file, at = file ?? this.folder.dir, on = this.folder.on;
     const go = (dir, cx) => { this.sidebar = true; this.folder.browse(dir, cx); };
@@ -213,7 +210,6 @@ export default class DocTab {
   }
 
   render(cx) {
-    this.openHere(cx);
     return this.doc.render(cx, (body, t) => h_flex().flex_1().min_h(0).items_start()
       .on_size_change((size, cx) => {
         if (!this.pane) {

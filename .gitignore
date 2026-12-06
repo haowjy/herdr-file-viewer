@@ -1,0 +1,4 @@
+# Herdr writes these on every run, from the runtime about to execute the mod.
+gpui-kit.d.ts
+herdr.d.ts
+__pycache__/

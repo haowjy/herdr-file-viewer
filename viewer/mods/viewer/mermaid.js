@@ -5,6 +5,7 @@
 import { randomUUID } from "crypto";
 import { mkdir, readdir, unlink, writeFile } from "fs/promises";
 import { exec, readTextFile, writeTextFile, appHome, settings, theme, checking } from "herdr";
+import { sweepCache } from "./image.js";
 
 const DIR = "data/mermaid"; // under the app home but outside mods/, so writes never reload a mod
 
@@ -13,7 +14,7 @@ function ensureDir() {
   return dirReady ??= mkdir(`${appHome()}/${DIR}`, { recursive: true }).catch(e => { dirReady = null; throw e; });
 }
 
-let cachedFiles;
+let cachedFiles, sweeping;
 async function knownCached() {
   if (cachedFiles) return cachedFiles;
   const names = await readdir(`${appHome()}/${DIR}`).catch(() => []);
@@ -100,6 +101,11 @@ export async function diagram(code, online = false, { signal } = {}) {
     themeVariables: { edgeLabelBackground: theme().background }, themeCSS: ".edgeLabel rect, .labelBkg { opacity: 1 !important; }" };
   const id = hash(JSON.stringify([code, config])), name = `${id}.svg`, zname = `${id}@4.svg`;
   const rel = `${DIR}/${name}`, abs = `${appHome()}/${rel}`;
+  // The sweep can delete names knownCached remembers, such as a zoom SVG never opened: every
+  // diagram drawn while it runs lists the folder after it.
+  const swept = sweepCache(DIR, "puppeteer.json");
+  if (swept) sweeping = swept.then(() => { cachedFiles = null; });
+  await sweeping;
   const known = await knownCached();
   const done = async (text, fromCache = false) => {
     const z = sized(text), zrel = `${DIR}/${zname}`;
@@ -132,11 +138,15 @@ export async function diagram(code, online = false, { signal } = {}) {
   if (cmd) {
     await ensureDir();
     const src = `${abs}.mmd`, cfg = `${abs}.json`;
-    await writeFile(src, code);
-    await writeFile(cfg, JSON.stringify(config));
-    const r = await runMmdc(cmd, src, abs, cfg, signal);
-    if (signal?.aborted) return null;
-    if (r?.code === 0) svgText = await readTextFile(abs).catch(() => null);
+    try {
+      await writeFile(src, code);
+      await writeFile(cfg, JSON.stringify(config));
+      const r = await runMmdc(cmd, src, abs, cfg, signal);
+      if (signal?.aborted) return null;
+      if (r?.code === 0) svgText = await readTextFile(abs).catch(() => null);
+    } finally {
+      await Promise.all([unlink(src).catch(() => {}), unlink(cfg).catch(() => {})]);
+    }
   } else {
     const res = await fetch(`https://mermaid.ink/svg/${b64url(JSON.stringify({ code, mermaid: config }))}`).catch(() => null);
     svgText = res?.ok ? await res.text() : null;

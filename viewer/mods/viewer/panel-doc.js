@@ -2,8 +2,7 @@ import { div } from "gpui-kit";
 import { checking, focused, layout, run } from "herdr";
 import { basename, layoutNode } from "./paths.js";
 import { OPEN_PANEL } from "./pages.js";
-import { button } from "./ui.js";
-import { openAsTab, openAsTabButton } from "./move-to-tab.js";
+import { button, openAsTabButton } from "./ui.js";
 import { openPopout, popoutButton } from "./popout.js";
 import Viewer, { openInViewer } from "./viewer.js";
 
@@ -25,8 +24,6 @@ export default class PanelDoc {
         return this.space === activeSpace() && !panel?.hidden && body?.active === "files-doc";
       },
     }, cx);
-    // The tab bar can hide this slot before its next render.
-    if (!checking()) cx.timer.every(200, cx => this.syncSpace(cx));
   }
 
   close() { return this.doc.close(); }
@@ -36,6 +33,24 @@ export default class PanelDoc {
     if (space === this.space) return;
     this.space = space;
     this.doc.leave();
+  }
+
+  // A space switch leaves (saves and closes) the open file, but the tab bar can hide this
+  // slot before its next render, and Herdr re-renders no hidden view when the space changes.
+  // A late leave loses nothing unless there are unsaved edits, so watch the space from a
+  // timer only while there are. The buffer's change notification renders this view when
+  // edits start and when they are saved, which arms and cancels the watch.
+  watchSpace(cx) {
+    if (!this.doc.visit?.edit?.dirty || checking()) { this.stopWatch(); return; }
+    this.spaceTimer ??= cx.timer.every(200, () => {
+      this.syncSpace();
+      if (!this.doc.visit?.edit?.dirty) this.stopWatch();
+    });
+  }
+
+  stopWatch() {
+    this.spaceTimer?.cancel();
+    this.spaceTimer = null;
   }
 
   backToFiles() {
@@ -71,7 +86,7 @@ export default class PanelDoc {
         .when(Boolean(file), el => el.tooltip(file)).child(mark + (file ?? "Files")),
       trailing: !file ? [] : [
         popoutButton("panel-popout", "Pop out", () => this.popOut(), t),
-        openAsTabButton(cx => openAsTab(this.doc, () => this.backToFiles(), cx), t),
+        openAsTabButton(cx => this.doc.openAsTab(() => this.backToFiles(), cx), t),
       ],
     };
   }
@@ -85,6 +100,7 @@ export default class PanelDoc {
         if (nav.space === activeSpace()) this.open(nav.path, cx, nav);
       });
     }
+    this.watchSpace(cx);
     return this.doc.render(cx);
   }
 }
