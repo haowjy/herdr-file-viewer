@@ -1,7 +1,7 @@
 // The open popup: docs, pages and localhost URLs the focused terminal printed, newest first.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { focused, panes, spaces, hc, exec, theme, checking, closeOverlay, terminalRows, window } from "herdr";
+import { focused, panes, spaces, hc, exec, theme, checking, closeOverlay, terminalRows, window, notify, readTextFile, appHome } from "herdr";
 import { PAGE, basename, dirname, join, normalize, expand, homeOf, where } from "./paths.js";
 import { openAny, openDoc } from "./pages.js";
 import { openHere } from "./doc-tab.js";
@@ -12,6 +12,25 @@ import { bindShortcuts, inputClipboard } from "./shortcuts.js";
 const PATH = /(?:~|\.{0,2})?\/?[\w@.+~-]+(?:\/[\w@.+-]+)*\.(?:md|mdx|markdown|html?)(?![\w/])/gi;
 const URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?![:\w<])[^\s)"'<>\]]*/gi; // not "localhost:<port>"
 const SCROLLBACK_ROWS = 3000;
+// Folders Cmd-O indexes besides the focused terminal's folder and the space folders on that
+// machine, unless settings.json sets viewer.index.roots.
+const DEFAULT_ROOTS = ["~/.meridian/git/*"];
+
+// settings.json's viewer.index: { roots, skip }, lists of paths or globs. `settings()` carries
+// only the app's own keys, so read the file. The machine being indexed expands `~` and globs.
+async function indexSettings() {
+  let index;
+  try { index = JSON.parse(await readTextFile(`${appHome()}/settings.json`))?.viewer?.index; }
+  catch { index = null; } // no file, or Herdr's settings.error already explains it
+  const list = (key, fallback) => {
+    const v = index?.[key];
+    if (v === undefined) return fallback;
+    if (Array.isArray(v) && v.every(x => typeof x === "string")) return v;
+    notify({ title: "Viewer settings", body: `viewer.index.${key} in settings.json must be a list of paths`, level: "error" });
+    return fallback;
+  };
+  return { roots: list("roots", DEFAULT_ROOTS), skip: list("skip", []) };
+}
 
 async function printedLines(terminal, cx) {
   const view = terminalRows(terminal, 0, 0);
@@ -80,11 +99,14 @@ async function candidates(lines, cx) {
 
 // The same argv-only helper runs here or on the terminal's machine. Store the full
 // index there; only a bounded page crosses exec's stdout limit into QuickJS.
-const PICKER = String.raw`import functools
+const PICKER = String.raw`import fnmatch
+import functools
+import glob
 import hashlib
 import heapq
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -145,17 +167,31 @@ def git_paths(root):
                 git.kill()
 
 
-def shallow_paths(root, failed):
+def shallow_paths(root, failed, skipped):
     for folder, dirs, files in os.walk(root, onerror=failed):
         rel = os.path.relpath(folder, root)
         dirs[:] = [d for d in dirs if not d.startswith(".") and d != "node_modules"
-                   and (rel == "." or rel.count("/") < 2)]
+                   and (rel == "." or rel.count("/") < 2) and not skipped(os.path.join(folder, d))]
         for name in files:
             if not name.startswith(".") and name.lower().endswith(DOCS):
                 yield os.path.join(rel, name) if rel != "." else name
 
 
-def build(roots):
+# A skip entry is a path or glob matched against the whole path, and everything under it.
+# fnmatch's * also crosses "/", so "*/drafts" skips every drafts folder.
+def skipper(patterns):
+    exprs = []
+    for pattern in patterns:
+        pattern = os.path.expanduser(pattern).rstrip("/")
+        if pattern:
+            exprs += [fnmatch.translate(pattern), fnmatch.translate(pattern + "/*")]
+    if not exprs:
+        return lambda _: False
+    match = re.compile("|".join(exprs)).match
+    return lambda path: match(path) is not None
+
+
+def build(folders, extra, skip):
     cache = os.path.join(os.path.expanduser("~"), ".cache", "herdr-viewer", "picker")
     os.makedirs(cache, mode=0o700, exist_ok=True)
     now = time.time()
@@ -173,17 +209,16 @@ def build(roots):
                 pass
 
     partial = False
-    focus = roots[0] if roots else ""
-    work = os.path.expanduser("~/.meridian/git")
-    try:
-        with os.scandir(work) as entries:
-            roots.extend(sorted(e.path for e in entries if e.is_dir()))
-    except FileNotFoundError:
-        pass
-    except OSError:
-        partial = True
+    focus = folders[0] if folders else ""
+    roots = list(folders)
+    for pattern in map(os.path.expanduser, extra):
+        if glob.has_magic(pattern):
+            roots.extend(sorted(p for p in glob.glob(pattern) if os.path.isdir(p)))
+        else:
+            roots.append(pattern)
+    skipped = skipper(skip)
     roots = list(dict.fromkeys(os.path.abspath(os.path.expanduser(root)) for root in roots))
-    key = hashlib.sha256(json.dumps([focus, roots, partial]).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([focus, roots, skip]).encode()).hexdigest()
     path = os.path.join(cache, "index-v1-" + key)
     try:
         with open(path, "rb") as index:
@@ -198,16 +233,24 @@ def build(roots):
         nonlocal partial
         partial = True
 
+    # A whole home folder or disk is never a root (a space opened at ~ is common): walking it
+    # reads Desktop, Documents and Library, which is slow and makes macOS ask for each.
+    whole = {"/", os.path.realpath(os.path.expanduser("~"))}
+
     def paths():
         visited = set()
         for root in roots:
             try:
+                if skipped(root):
+                    continue
                 top = toplevel(root)
                 root, git = top or root, bool(top)
+                if os.path.realpath(root) in whole:
+                    continue
                 if root not in visited:
                     visited.add(root)
                     yield from ((root, rel) for rel in
-                                (git_paths(root) if git else shallow_paths(root, failed)))
+                                (git_paths(root) if git else shallow_paths(root, failed, skipped)))
             except (OSError, ValueError) as error:
                 failed(error)
 
@@ -223,7 +266,7 @@ def build(roots):
         try:
             for root, rel in stream:
                 target = os.path.normpath(os.path.join(root, rel))
-                if target in seen or not os.path.isfile(target):
+                if target in seen or skipped(target) or not os.path.isfile(target):
                     continue
                 record = os.fsencode(target) + b"\0"
                 size += len(record)
@@ -368,7 +411,8 @@ def browse(folder, *prefix):
 
 action, *args = sys.argv[1:]
 if action == "build":
-    build(args)
+    spec = json.loads(args[0])
+    build(spec["folders"], spec["roots"], spec["skip"])
 elif action == "search":
     index, query, focus, *printed = args
     search(index, query, focus, printed)
@@ -413,7 +457,7 @@ export default class Picker {
     this.terminal = terminal;
     this.focus = cwd ?? ""; // the focused project wins ranking ties
     this.printed = terminal ? null : [];
-    this.index = null; // null while building; an empty path means the build failed
+    this.index = null; // null until a search builds it; an empty path means the build failed
     this.at = 0; this.filter = ""; this.results = []; this.queryId = 0;
     this.status = terminal ? "Reading the terminal…" : "Search project docs, or type a path";
     this.input = InputState.new({ placeholder: "Search docs, or type a path (~/…)" });
@@ -453,17 +497,26 @@ export default class Picker {
       if (!this.closed && !this.pathQuery(this.filter)) this.refresh(cx);
     });
 
-    const roots = [...new Set([cwd,
+    this.folders = [...new Set([cwd,
       ...spaces().filter(s => (s.machine ?? null) === this.on).map(s => s.folder)])].filter(Boolean);
+  }
+
+  // The index costs a walk of every root on that machine: build it only for a search, not for
+  // Enter on a terminal entry or a typed path. Later searches wait for this one build.
+  buildIndex(cx) {
+    if (this.building || checking()) return;
+    this.building = true;
     cx.spawn(async cx => {
       try {
-        const { rows: [path, projectRoot], partial } = await pickerExec(this.on, "build", ...roots);
+        const { roots, skip } = await indexSettings();
+        const spec = JSON.stringify({ folders: this.folders, roots, skip });
+        const { rows: [path, projectRoot], partial } = await pickerExec(this.on, "build", spec);
         if (!path) throw new Error("Missing index path");
         this.index = { path, partial, focus: projectRoot || this.focus };
-        if (this.closed) return;
       } catch {
         this.index = { path: "", partial: true, focus: this.focus };
       }
+      if (this.closed) return; // closing may kill the build: don't start a search for it
       if (this.filter.trim() && !this.pathQuery(this.filter)) this.refresh(cx);
     });
   }
@@ -490,7 +543,8 @@ export default class Picker {
       this.status = pq ? "Listing…" : index ? "Matching…" : "Indexing projects…";
     }
     cx.notify();
-    if (!query || (!pq && !index)) return;
+    if (!query) return;
+    if (!pq && !index) return this.buildIndex(cx);
 
     cx.spawn(async cx => {
       await cx.sleep(100); // debounce both typed and programmatic changes

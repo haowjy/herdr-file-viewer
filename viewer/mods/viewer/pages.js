@@ -1,9 +1,10 @@
 // Opening things: docs as Herdr tabs, pages and URLs in the browser.
 //
 // Remote pages: one page server per machine, started when the person asks and stopped by
-// them. Every page it serves shares one origin, so any page can fetch whatever the server
-// hands out; it hands out only what's under the folders the person opened a page from (the
-// page's git repo, else its folder), as VS Code limits webviews to their localResourceRoots.
+// them or after an hour without requests; each tunnel stops after an hour without traffic.
+// Every page it serves shares one origin, so any page can fetch whatever the server hands out;
+// it hands out only what's under the folders the person opened a page from (the page's git
+// repo, else its folder), as VS Code limits webviews to their localResourceRoots.
 // The allowed folders are a file on that machine (ROOTS) the server (server.py) re-reads per
 // request and empties when it starts. Below an allowed folder: web files only, no hidden paths
 // (.env, .git) except .context, symlinks judged by where they lead, no folder listings, and
@@ -17,6 +18,7 @@ import { PAGE, PDF, basename } from "./paths.js";
 import { cacheFor } from "./image.js";
 
 const ROOTS = ".cache/herdr-viewer/roots"; // under that machine's home: the folders the server may hand out
+const IDLE = 3600; // seconds without traffic before a page server or tunnel stops itself
 
 /** globalThis mailbox from viewer-files to the panel Viewer (`files-doc`): open inside the panel. */
 export const OPEN_PANEL = "viewer.open-panel";
@@ -50,8 +52,10 @@ export const serverOn = on => served().find(s => s.kind === "server" && s.on ===
 export async function stop(item) {
   const tunnels = item.kind === "server" ? served().filter(t => t.kind === "tunnel" && t.on === item.on && t.port === item.port) : [];
   for (const t of [item, ...tunnels]) {
+    // Exit 3 (not_found) means the terminal is gone: a --rm terminal is removed the moment
+    // its program ends, so a kill that worked reports it too.
     const r = await hc(["kill", t.address]);
-    if (r.code !== 0) notify({ title: "Could not stop", body: (r.stdout + r.stderr).trim(), level: "error" });
+    if (r.code !== 0 && r.code !== 3) notify({ title: "Could not stop", body: (r.stdout + r.stderr).trim(), level: "error" });
   }
 }
 
@@ -73,7 +77,12 @@ async function tunnel(on, port) {
     : Number((await exec("python3", ["-c", "import socket;s=socket.socket();s.bind(('127.0.0.1',0));print(s.getsockname()[1])"])).stdout);
   const addr = await start(["--name", `viewer-tun-${slug(on)}-${port}`.slice(0, 32), "--label", "viewer.kind=tunnel", "--label", `viewer.machine=${on}`,
     "--label", `viewer.port=${port}`, "--label", `viewer.local=${local}`,
-    "--", "ssh", "-N", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `${local}:127.0.0.1:${port}`, m.target]);
+    // ChannelTimeout global closes every channel after IDLE seconds without traffic on any; the
+    // remote `cat` is the session whose close ends ssh (with -N it would stay up with no channels).
+    // global needs OpenSSH 9.7; 9.6 reads it as a channel type no channel has, and an older ssh
+    // skips the option (IgnoreUnknown): either way the tunnel runs until stopped.
+    "--", "ssh", "-o", "IgnoreUnknown=ChannelTimeout", "-o", `ChannelTimeout=global=${IDLE}`,
+    "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `${local}:127.0.0.1:${port}`, m.target, "exec cat >/dev/null"]);
   const ok = await exec("sh", ["-c", 'for i in $(seq 50); do nc -z 127.0.0.1 "$1" && exit 0; sleep 0.1; done; exit 1', "doc", String(local)]);
   if (ok.code !== 0) {
     const out = (await hc(["read", addr]).catch(() => ({ stdout: "" }))).stdout.trim();
@@ -99,7 +108,7 @@ export async function serve(on, cx) {
   const s = serverOn(on);
   const script = await readTextFile(`${appHome()}/mods/viewer/server.py`);
   const port = s?.port ?? await portOf(s?.address ?? await start(["--on", on, "--name", "viewer-pages", "--label", "viewer.kind=server",
-    "--label", `viewer.machine=${on}`, "--", "python3", "-u", "-c", script, `~/${ROOTS}`]), cx);
+    "--label", `viewer.machine=${on}`, "--", "python3", "-u", "-c", script, `~/${ROOTS}`, String(IDLE)]), cx);
   return tunnel(on, port);
 }
 
