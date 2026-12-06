@@ -204,17 +204,20 @@ export default class Viewer {
     const win = window();
     if (!win?.visible || !host.remoteVisible()) return;
     const active = win.active;
-    // A check in flight re-arms for the window as it is when it ends: never two at once.
-    if (this.pollTimer && (this.pollTimer.active === active || this.pollTimer.running)) return;
+    // A check in flight re-arms when it ends, for the window and file as they are then:
+    // never two at once, even when stopPoll ran for a file switch during it.
+    if (this.polling || this.pollTimer?.active === active) return;
     this.pollTimer?.task.cancel();
     const last = this.polled?.active === active ? this.polled.at : -Infinity;
-    const timer = this.pollTimer = { active, task: cx.timer.after(Math.max(0, last + (active ? 3900 : 19900) - Date.now()), cx => cx.spawn(async cx => {
-      timer.running = true;
-      await this.poll(cx);
-      if (this.pollTimer !== timer) return;
+    this.pollTimer = { active, task: cx.timer.after(Math.max(0, last + (active ? 3900 : 19900) - Date.now()), cx => {
       this.pollTimer = null;
-      this.armPoll(cx);
-    })) };
+      this.polling = true;
+      cx.spawn(async cx => {
+        await this.poll(cx);
+        this.polling = false;
+        this.armPoll(cx);
+      });
+    }) };
   }
 
   stopPoll() {
