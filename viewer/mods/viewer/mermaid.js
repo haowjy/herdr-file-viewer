@@ -14,7 +14,7 @@ function ensureDir() {
   return dirReady ??= mkdir(`${appHome()}/${DIR}`, { recursive: true }).catch(e => { dirReady = null; throw e; });
 }
 
-let cachedFiles;
+let cachedFiles, sweeping;
 async function knownCached() {
   if (cachedFiles) return cachedFiles;
   const names = await readdir(`${appHome()}/${DIR}`).catch(() => []);
@@ -101,8 +101,11 @@ export async function diagram(code, online = false, { signal } = {}) {
     themeVariables: { edgeLabelBackground: theme().background }, themeCSS: ".edgeLabel rect, .labelBkg { opacity: 1 !important; }" };
   const id = hash(JSON.stringify([code, config])), name = `${id}.svg`, zname = `${id}@4.svg`;
   const rel = `${DIR}/${name}`, abs = `${appHome()}/${rel}`;
-  // The sweep can delete names knownCached remembers, such as a zoom SVG never opened.
-  sweepCache(DIR, "puppeteer.json")?.then(() => { cachedFiles = null; });
+  // The sweep can delete names knownCached remembers, such as a zoom SVG never opened: every
+  // diagram drawn while it runs lists the folder after it.
+  const swept = sweepCache(DIR, "puppeteer.json");
+  if (swept) sweeping = swept.then(() => { cachedFiles = null; });
+  await sweeping;
   const known = await knownCached();
   const done = async (text, fromCache = false) => {
     const z = sized(text), zrel = `${DIR}/${zname}`;
