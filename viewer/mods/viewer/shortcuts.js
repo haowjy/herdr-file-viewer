@@ -1,4 +1,3 @@
-import { InputState } from "gpui-base";
 import { window } from "herdr";
 
 const DOCUMENT = "ViewerDocument";
@@ -7,6 +6,8 @@ const SAVE = "ViewerSave";
 const TOGGLE = "ViewerToggle";
 const COPY = "ViewerCopy";
 const PASTE = "ViewerPaste";
+const LINE = "ViewerLineInput";
+const LINE_PASTE = "ViewerLinePaste";
 let bound = false;
 
 export function bindShortcuts(cx) {
@@ -16,11 +17,15 @@ export function bindShortcuts(cx) {
   const bindings = [
     { keystroke: `${mod}-s`, context: DOCUMENT, action: SAVE },
     { keystroke: `${mod}-e`, context: DOCUMENT, action: TOGGLE },
+    // Same depth as the Input's own paste binding and registered after it, so this one wins.
+    { keystroke: `${mod}-v`, context: `${LINE} > Input`, action: LINE_PASTE },
   ];
   if (platform !== "macos") bindings.push(
     { keystroke: "ctrl-shift-c", context: DOCUMENT, action: COPY },
     { keystroke: "ctrl-shift-c", context: CLIPBOARD, action: COPY },
     { keystroke: "ctrl-shift-v", context: CLIPBOARD, action: PASTE },
+    { keystroke: "ctrl-shift-c", context: LINE, action: COPY },
+    { keystroke: "ctrl-shift-v", context: `${LINE} > Input`, action: LINE_PASTE },
   );
   cx.bind_keys(bindings);
   bound = true;
@@ -55,38 +60,22 @@ export function clipboardShortcuts(el, { copy, paste } = {}) {
   return el;
 }
 
-export function inputClipboard(el, state) {
-  return clipboardShortcuts(el, {
-    copy: cx => copySelection(state, cx),
-    paste: cx => {
-      const text = cx.read_from_clipboard();
-      if (text) state.replace(text);
-    },
-  });
+// Text copied from a terminal often arrives hard-wrapped with an indent, as an agent's TUI
+// prints a long path ("…/meridian-flow\n  -docs/…"), or quoted. A one-line input would keep
+// the indent, so a paste drops each line break with the spaces around it, then the quotes.
+export function oneLine(text) {
+  const joined = text.replace(/[^\S\r\n]*[\r\n]+[^\S\r\n]*/g, "").trim();
+  return joined.match(/^(["'`])(.*)\1$/s)?.[2] ?? joined;
 }
 
-// Text copied from a terminal often arrives hard-wrapped with an indent, as an agent's TUI
-// prints a long path: "…/meridian-flow\n  -docs/…". A one-line input drops the newline and
-// keeps the indent, so a paste goes back in with each line break and the spaces around it
-// removed. `change(cx)` runs after every edit. A state has one handler per event, so callers
-// don't register their own "change".
-export function lineInput(options, change) {
-  const state = InputState.new(options);
-  let last = state.value();
-  state.on("change", (_e, cx) => {
-    const before = last, now = state.value();
-    last = now;
-    const clip = now.length - before.length === 1 ? undefined : cx.read_from_clipboard();
-    if (clip && /[\r\n]/.test(clip)) {
-      const flat = clip.replace(/[\r\n]/g, ""), joined = clip.replace(/[^\S\r\n]*[\r\n]+[^\S\r\n]*/g, "");
-      const end = state.selected_range().end, start = end - flat.length;
-      if (joined !== flat && start >= 0 && now.slice(start, end) === flat) {
-        last = now.slice(0, start) + joined + now.slice(end);
-        state.set_value(last);
-        state.set_selected_range({ start: start + joined.length, end: start + joined.length });
-      }
-    }
-    change?.(cx);
-  });
-  return state;
+/** Copy and paste for a one-line input. Edit > Paste and the input's own menu skip this. */
+export function inputClipboard(el, state) {
+  return el.key_context(LINE)
+    .on_action(COPY, (_e, cx) => { cx.stop_propagation(); copySelection(state, cx); })
+    .on_action(LINE_PASTE, (_e, cx) => {
+      const text = cx.read_from_clipboard();
+      if (!text) return; // not text (an image): the input's own paste handles it
+      cx.stop_propagation();
+      state.replace(oneLine(text));
+    });
 }
