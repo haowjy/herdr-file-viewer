@@ -12,12 +12,12 @@ const extension = path => (/\.[a-z0-9]+$/i.exec(path)?.[0] ?? "").toLowerCase();
 const nextSweep = new Map();
 
 /** At most daily, delete files in a cache folder under the app home that haven't been read
- *  or written for a week, except `keep`. */
+ *  or written for a week, except `keep`. Resolves when a sweep ran; undefined when none was due. */
 export function sweepCache(dir, keep = "") {
   if (Date.now() < (nextSweep.get(dir) ?? 0)) return;
   nextSweep.set(dir, Date.now() + 24 * 60 * 60 * 1000);
   // Reads and writes are both activity. Do not evict files GPUI recently opened.
-  exec("python3", ["-c", String.raw`import os, stat, sys, time
+  return exec("python3", ["-c", String.raw`import os, stat, sys, time
 cutoff = time.time() - 7 * 86400
 try:
     with os.scandir(sys.argv[1]) as entries:

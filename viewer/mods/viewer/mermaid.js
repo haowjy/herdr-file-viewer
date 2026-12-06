@@ -101,7 +101,8 @@ export async function diagram(code, online = false, { signal } = {}) {
     themeVariables: { edgeLabelBackground: theme().background }, themeCSS: ".edgeLabel rect, .labelBkg { opacity: 1 !important; }" };
   const id = hash(JSON.stringify([code, config])), name = `${id}.svg`, zname = `${id}@4.svg`;
   const rel = `${DIR}/${name}`, abs = `${appHome()}/${rel}`;
-  sweepCache(DIR, "puppeteer.json");
+  // The sweep can delete names knownCached remembers, such as a zoom SVG never opened.
+  sweepCache(DIR, "puppeteer.json")?.then(() => { cachedFiles = null; });
   const known = await knownCached();
   const done = async (text, fromCache = false) => {
     const z = sized(text), zrel = `${DIR}/${zname}`;
