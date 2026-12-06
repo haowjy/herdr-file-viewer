@@ -22,10 +22,6 @@ export function popoutSize(key) {
   return { ...DEFAULT };
 }
 
-export function savePopoutSize(key, w, h) {
-  setShared(sizeKey(key), { w, h });
-}
-
 export function openPopout({ key, props, big = false, at }) {
   const size = big
     ? { width: 0.98, height: 0.96, at: at ?? { x: 12, y: 12 } }
@@ -83,7 +79,7 @@ export function popoutFrame(view, host) {
       if (!host.resize) return;
       host.frame = sizeFor(host, e);
       host.resize = null;
-      savePopoutSize(host.key, host.frame.w, host.frame.h);
+      setShared(sizeKey(host.key), { w: host.frame.w, h: host.frame.h });
       cx.notify();
     });
 }

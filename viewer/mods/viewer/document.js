@@ -15,7 +15,7 @@ const IMAGE = /^\s{0,3}!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+(?:["'][^"']*["']|\([^)]
 const closes = (line, open) => { const m = /^\s{0,3}(`{3,}|~{3,})\s*$/.exec(line); return Boolean(m) && m[1][0] === open[0] && m[1].length >= open.length; };
 
 const FRONT = /^\s*---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
-export const YAML_COLLAPSE = 12;
+const YAML_COLLAPSE = 12;
 const YAML_LINE_HEIGHT = 19; // native editor row at the 12px code size
 const MD_HIGHLIGHT_MAX = 120_000;
 const MD_INLINE_SCORE_MAX = 1_200_000;
