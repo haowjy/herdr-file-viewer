@@ -126,7 +126,7 @@ async function fill(local, write, { published = false } = {}) {
 }
 
 /** Copy a binary on a cache miss; return its absolute and app-home-relative paths.
- *  stamp: the file's "size:mtime" when the caller already has it. */
+ *  stamp: the file's "size:mtime" (null: missing) when the caller already has it. */
 export async function cacheFor(file, on, { ext = extension(file), stamp } = {}) {
   sweepCache(DIR);
   if (!on) {
@@ -143,7 +143,7 @@ export async function cacheFor(file, on, { ext = extension(file), stamp } = {}) 
       return { ...paths, bytes };
     }
   }
-  stamp ??= (await stamps([file], on))[0];
+  if (stamp === undefined) stamp = (await stamps([file], on))[0];
   if (!stamp) throw new Error("No such file");
   const paths = cachePath(digest(JSON.stringify([on ?? null, file, stamp])), ext);
   await fill(paths.local, async tmp => {
