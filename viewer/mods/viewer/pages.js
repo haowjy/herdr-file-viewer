@@ -64,7 +64,36 @@ async function start(args) {
   if (r.code !== 0) throw new Error((r.stdout + r.stderr).trim() || "hc run failed");
   return JSON.parse(r.stdout).address;
 }
-const free = async port => (await exec("nc", ["-z", "127.0.0.1", String(port)])).code !== 0;
+// The local port for a tunnel: `want` if it's free, else any. Free means on 127.0.0.1, where the
+// tunnel listens, and on ::1, because a browser opening `localhost` tries ::1 first and a
+// process holding that port there would get the page instead of the tunnel.
+const PICK_PORT = `import errno, socket, sys
+def free(port):
+    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        try:
+            s = socket.socket(family)
+        except OSError:
+            continue
+        try:
+            s.bind((host, port))
+        except OSError as e:
+            if e.errno == errno.EADDRINUSE:
+                return False
+        finally:
+            s.close()
+    return True
+port = int(sys.argv[1])
+while not free(port):
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+print(port)`;
+const pickPort = async want => {
+  const r = await exec("python3", ["-c", PICK_PORT, String(want)]);
+  if (r.code !== 0 || !/^\d+$/.test(r.stdout.trim())) throw new Error(r.stderr.trim() || "No free local port");
+  return Number(r.stdout.trim());
+};
 const slug = s => String(s).toLowerCase().replace(/[^a-z0-9-]/g, "-");
 
 /** A tunnel to `port` on that machine, reused when one is up. Returns the port to open here. */
@@ -73,8 +102,7 @@ async function tunnel(on, port) {
   if (up) return up.local;
   const m = JSON.parse((await hc(["machine", "ls", "--json"])).stdout).machines.find(x => x.name === on);
   if (!m) throw new Error(`No machine ${on}`);
-  const local = await free(port) ? port
-    : Number((await exec("python3", ["-c", "import socket;s=socket.socket();s.bind(('127.0.0.1',0));print(s.getsockname()[1])"])).stdout);
+  const local = await pickPort(port);
   const addr = await start(["--name", `viewer-tun-${slug(on)}-${port}`.slice(0, 32), "--label", "viewer.kind=tunnel", "--label", `viewer.machine=${on}`,
     "--label", `viewer.port=${port}`, "--label", `viewer.local=${local}`,
     // ChannelTimeout global closes every channel after IDLE seconds without traffic on any; the
