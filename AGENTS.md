@@ -27,3 +27,12 @@ in a window the user is typing into or on a machine their agents are working on:
 - **Measure.** For a change that touches open, render, typing or polling, compare open time,
   keystroke latency and memory before and after on a large file (400k–900k characters) and
   report the numbers.
+
+## Merging
+
+A change that doesn't affect what the mods do when they run (docs, comments, `AGENTS.md`)
+goes straight to `main`. Everything else goes through a PR, which you merge yourself, without
+asking, once it has been reviewed, its fixes are in, and the installed copy in
+`~/.config/herdr-app/mods/` matches the branch, passes `herdr-app check` for every changed mod
+and shows `errors: []` in `herdr-app status`, and the flows it touches have been run in a live
+Herdr.
