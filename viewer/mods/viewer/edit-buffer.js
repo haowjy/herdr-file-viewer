@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "crypto";
+import * as fs from "fs/promises";
 import { exists, readFile, unlink } from "fs/promises";
 import { appHome, exec, notify, readTextFile, writeTextFile } from "herdr";
 import { basename } from "./paths.js";
@@ -15,6 +16,9 @@ function formatSize(bytes) {
 }
 
 async function fileSize(path, on) {
+  // Herdr's fs.stat (where the build has it) reads only under home; python3 covers the rest.
+  const local = !on && typeof fs.stat === "function" ? await fs.stat(path).catch(() => null) : null;
+  if (local) return local.size || null;
   const r = await exec("python3", ["-c", "import os,sys; print(os.stat(sys.argv[1]).st_size)", path], { on }).catch(() => null);
   const bytes = Number(r?.code === 0 ? r.stdout.trim() : NaN);
   return Number.isFinite(bytes) && bytes > 0 ? bytes : null;

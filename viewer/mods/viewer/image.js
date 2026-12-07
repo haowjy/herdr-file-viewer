@@ -2,6 +2,7 @@
 // from returning stale pixels after an edit, and let remote images be opened locally.
 import { Buffer } from "buffer";
 import { createHash, randomUUID } from "crypto";
+import * as fs from "fs/promises";
 import { exists, mkdir, readFile, unlink, writeFile } from "fs/promises";
 import { exec, appHome, checking } from "herdr";
 import { dirname, normalize, expand, stamps } from "./paths.js";
@@ -10,6 +11,11 @@ const DIR = "data/images";
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const extension = path => (/\.[a-z0-9]+$/i.exec(path)?.[0] ?? "").toLowerCase();
 const nextSweep = new Map();
+// Herdr builds with fs.stat also read byte ranges; a build without reads the whole file.
+const RANGED = typeof fs.stat === "function";
+
+/** A local file's first `length` bytes, or more where Herdr has no ranged reads. */
+export const readHead = (path, length = 65536) => RANGED ? readFile(path, { position: 0, length }) : readFile(path);
 
 /** At most daily, delete files in a cache folder under the app home that haven't been read
  *  or written for a week, except `keep`. Resolves when a sweep ran; undefined when none was due. */
@@ -34,7 +40,7 @@ except FileNotFoundError:
 }
 
 function dimensions(bytes) {
-  // The host exposes readFile, not ranged reads. Inspect only the header in JS.
+  // Only the header: a caller may hand over the whole file.
   const b = bytes.subarray(0, 65536), d = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const ascii = (start, end) => String.fromCharCode(...b.subarray(start, end));
   const le24 = at => b[at] | b[at + 1] << 8 | b[at + 2] << 16;
@@ -93,7 +99,7 @@ function remember(map, key, value, limit) {
 async function sized({ rel, local, bytes }) {
   const cached = sizes.get(rel);
   if (cached) return cached;
-  let [w, h] = dimensions(bytes ?? await readFile(local)) ?? [];
+  let [w, h] = dimensions(bytes ?? await readHead(local)) ?? [];
   // GPUI still gets a usable starting size for another format it can decode, or an image
   // error from the renderer.
   if (!(Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0)) [w, h] = [800, 600];

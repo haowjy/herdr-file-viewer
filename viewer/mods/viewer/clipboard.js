@@ -1,7 +1,7 @@
-import { mkdir, readFile, unlink } from "fs/promises";
+import { mkdir, unlink } from "fs/promises";
 import { appHome, closeOverlay, exec, notify, window } from "herdr";
 import { basename } from "./paths.js";
-import { cacheFor } from "./image.js";
+import { cacheFor, readHead } from "./image.js";
 
 export const pasteKey = e => !e.is_held && (e.keystroke === "ctrl-v" || e.keystroke === "cmd-v" || e.keystroke === "ctrl-shift-v");
 
@@ -54,7 +54,7 @@ const MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "im
 
 // From the file's first bytes, else its extension (a file outside the readable roots).
 async function imageType(path) {
-  const b = await readFile(path).catch(() => null);
+  const b = await readHead(path, 16).catch(() => null);
   const ascii = (start, end) => b ? String.fromCharCode(...b.subarray(start, end)) : "";
   if (ascii(0, 8) === "\x89PNG\r\n\x1a\n") return "image/png";
   if (b?.[0] === 0xff && b[1] === 0xd8) return "image/jpeg";
