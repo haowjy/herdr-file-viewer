@@ -40,7 +40,7 @@ stateDiagram-v2
   `data/drafts/<sha256 of [on, path]>.json`. Returning to `clean` deletes the draft. The draft
   is what makes `unread --> edited` possible after a quit or crash.
 - **Nothing is overwritten blind.** `flush` passes the baseline as the expected content, and
-  both writers refuse when the disk differs: Herdr's `writeTextFile` locally, `REMOTE_WRITE`
+  both writers refuse when the disk differs: Herdr's `writeTextFile` locally, `save.py`
   on another machine. A remote save that timed out but whose text is on disk counts as landed,
   so the next save doesn't report a conflict against itself.
 - **Every exit that drops typed text copies it first** to `data/recovered/` and notifies the

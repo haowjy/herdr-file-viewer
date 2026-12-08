@@ -3,7 +3,7 @@
 The list of doc paths Cmd-O searches, on the machine of the focused terminal (or the active
 space). It has two halves: what one open picker holds (`Picker.index`,
 `viewer/mods/viewer/picker.js:460`) and the index file on that machine
-(`~/.cache/herdr-viewer/picker/index-v1-<key>`, written by `build` in the `PICKER` script,
+(`~/.cache/herdr-viewer/picker/index-v1-<key>`, written by `build` in `picker.py`,
 `picker.js:194`). The key hashes the focused folder, the roots and the skip list, so a change
 to any of them is a different file.
 
@@ -48,4 +48,4 @@ stateDiagram-v2
   publishes with `os.replace` from an `index-tmp-` file; a staging file left by a kill matches
   the same sweep.
 - **A whole home or `/` is never walked**, checked after a root resolves to its git repo.
-- Change these diagrams with `buildIndex`, `refresh` (`:532`) or `build` in `PICKER`.
+- Change these diagrams with `buildIndex`, `refresh` (`:532`) or `build` in `picker.py`.

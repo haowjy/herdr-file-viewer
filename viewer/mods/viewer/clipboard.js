@@ -2,6 +2,7 @@ import { mkdir, readFile, unlink } from "fs/promises";
 import { appHome, closeOverlay, exec, notify, window } from "herdr";
 import { basename } from "./paths.js";
 import { cacheFor } from "./image.js";
+import { python } from "./python.js";
 
 export const pasteKey = e => !e.is_held && (e.keystroke === "ctrl-v" || e.keystroke === "cmd-v" || e.keystroke === "ctrl-shift-v");
 
@@ -12,8 +13,7 @@ export async function pasteInto(dir, on, files = false) {
   }
   const progress = notify({ title: "Pasting…", timeout: 600000 });
   try {
-    const result = await exec("python3", [`${appHome()}/mods/viewer/paste.py`, dir, on ?? "",
-      files ? "files" : "image"], { timeout: 600000 });
+    const result = await python("paste.py", [dir, on ?? "", files ? "files" : "image"], { timeout: 600000 });
     if (result.code !== 0) throw new Error(result.stderr.trim() || "Clipboard helper failed");
     const { names, error } = JSON.parse(result.stdout);
     if (error) {

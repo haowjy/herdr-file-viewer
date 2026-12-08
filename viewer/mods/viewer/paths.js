@@ -2,6 +2,7 @@
 // `hc machine ls`, or null for this computer.
 import { exists } from "fs/promises";
 import { exec, home, watchFolder } from "herdr";
+import { python } from "./python.js";
 
 export const DOC = /\.(md|mdx|markdown)$/i;
 export const previewable = file => DOC.test(file) || /\.(csv|tsv|mmd)$/i.test(file);
@@ -62,15 +63,7 @@ export async function list(dir, on) {
 
 /** "size:mtime" (or null when missing) for each path, in one process on that machine. */
 export async function stamps(paths, on) {
-  const script = `import json, os, sys
-def stamp(path):
-    try:
-        s = os.stat(path)
-        return f"{s.st_size}:{s.st_mtime_ns}"
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-print(json.dumps([stamp(p) for p in sys.argv[1:]]))`;
-  const r = await exec("python3", ["-c", script, ...paths], { on });
+  const r = await python("stamps.py", paths, { on });
   if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot stat the file");
   return JSON.parse(r.stdout);
 }

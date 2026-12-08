@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "crypto";
 import { exists, mkdir, readFile, unlink, writeFile } from "fs/promises";
 import { exec, appHome, checking } from "herdr";
 import { dirname, normalize, expand, stamps } from "./paths.js";
+import { python } from "./python.js";
 
 const DIR = "data/images";
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -16,21 +17,7 @@ const nextSweep = new Map();
 export function sweepCache(dir, keep = "") {
   if (Date.now() < (nextSweep.get(dir) ?? 0)) return;
   nextSweep.set(dir, Date.now() + 24 * 60 * 60 * 1000);
-  // Reads and writes are both activity. Do not evict files GPUI recently opened.
-  return exec("python3", ["-c", String.raw`import os, stat, sys, time
-cutoff = time.time() - 7 * 86400
-try:
-    with os.scandir(sys.argv[1]) as entries:
-        for entry in entries:
-            try:
-                st = entry.stat(follow_symlinks=False)
-                if entry.name != sys.argv[2] and stat.S_ISREG(st.st_mode) and max(st.st_atime, st.st_mtime) < cutoff:
-                    os.unlink(entry.path)
-            except FileNotFoundError:
-                pass
-except FileNotFoundError:
-    pass
-`, `${appHome()}/${dir}`, keep]).catch(() => {});
+  return python("sweep.py", [`${appHome()}/${dir}`, keep]).catch(() => {});
 }
 
 function dimensions(bytes) {

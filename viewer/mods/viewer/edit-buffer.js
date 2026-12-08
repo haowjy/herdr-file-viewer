@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "crypto";
 import { exists, readFile, unlink } from "fs/promises";
 import { appHome, exec, notify, readTextFile, writeTextFile } from "herdr";
 import { basename, stamps } from "./paths.js";
+import { pythonSource } from "./python.js";
 
 const message = error => error?.message ?? String(error);
 // Herdr does not give stale writes or the 1 MiB read cap machine-readable codes.
@@ -29,45 +30,6 @@ async function readErrorFor(error, path, on) {
   return { text: `Can't read file: ${message(error)}`, tooLarge: false };
 }
 
-// Herdr writes only local files. Elsewhere, compare and replace on that machine,
-// sending the text through hc's stdin so size isn't bound by argv limits.
-const REMOTE_WRITE = `import json, os, sys, tempfile
-path = os.path.realpath(sys.argv[1])
-data = json.loads(sys.stdin.buffer.read())
-try:
-    with open(path, encoding="utf-8", newline="") as f:
-        current = f.read()
-except FileNotFoundError:
-    current = None
-if current != data["expected"]:
-    sys.exit("The file changed outside Herdr.")
-try:
-    mode = os.stat(path).st_mode & 0o7777
-except FileNotFoundError:
-    umask = os.umask(0)
-    os.umask(umask)
-    mode = 0o666 & ~umask
-fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".herdr-save-")
-try:
-    with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-        f.write(data["text"])
-        f.flush()
-        os.fsync(f.fileno())
-    os.chmod(tmp, mode)
-    if current is None:
-        try:
-            os.link(tmp, path)
-        except FileExistsError:
-            sys.exit("The file changed outside Herdr.")
-        os.unlink(tmp)
-    else:
-        os.replace(tmp, path)
-except BaseException:
-    try:
-        os.unlink(tmp)
-    except FileNotFoundError:
-        pass
-    raise`;
 
 // hc reports its own failures as JSON on stderr; the script's are its last line.
 function hcError(stderr) {
@@ -75,14 +37,15 @@ function hcError(stderr) {
   try { return JSON.parse(last)?.error?.message ?? last; } catch { return last; }
 }
 
-/** writeTextFile that also writes on another machine (on: its name). */
+/** writeTextFile that also writes on another machine (on: its name): save.py compares and
+ *  replaces there, reading the text from hc's stdin so size isn't bound by argv limits. */
 async function writeFileOn(path, text, expected, on) {
   if (!on) return writeTextFile(path, text, expected);
   const payload = `${await backupDir("saves")}/${randomUUID()}.json`;
   await writeTextFile(payload, JSON.stringify({ expected, text }), null);
   try {
     const r = await exec("sh", ["-c", 'hc exec --on "$1" --timeout 60 -i -- python3 -c "$2" "$3" < "$4"',
-      "save", on, REMOTE_WRITE, path, payload], { timeout: 70000 });
+      "save", on, (await pythonSource("save.py")).text, path, payload], { timeout: 70000 });
     if (r.code === 0) return;
     const error = new Error(hcError(r.stderr) || `Couldn't save on ${on}`);
     // A dropped link or timeout can land after the replace; if the file already holds
