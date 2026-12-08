@@ -86,7 +86,7 @@ type files Herdr generates. Herdr hot-reloads a mod the moment its files change,
 reloads every open viewer.
 
 ```sh
-mods="viewer/mods/viewer viewer-addons/mods/viewer-files viewer-addons/mods/viewer-tabs viewer-addons/mods/viewer-new-menu"
+mods="viewer/mods/viewer viewer-addons/mods/viewer-files viewer-addons/mods/viewer-tabs viewer-addons/mods/viewer-new-menu viewer-addons/mods/viewer-pane"
 for m in $mods; do
   rsync -a --delete --exclude gpui-kit.d.ts --exclude herdr.d.ts --exclude __pycache__ "$m/" "$HOME/.config/herdr-app/mods/${m##*/}/"
 done

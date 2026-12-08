@@ -9,7 +9,7 @@ This repo holds two Herdr pieces, each in its own folder with a `RECIPE.md` and 
 | Piece | What it is |
 | --- | --- |
 | [`viewer/`](viewer/RECIPE.md) | The core mod. Works on its own. |
-| [`viewer-addons/`](viewer-addons/RECIPE.md) | Three clones of Herdr's Files panel, sheet tab bar and `+` menu, plus a cloned `dock-main` layout that uses them. Install for a right-click menu, a Doc… row and the current sheet layout. |
+| [`viewer-addons/`](viewer-addons/RECIPE.md) | Four clones of Herdr's Files panel, sheet tab bar, `+` menu and pane header, plus a cloned `dock-main` layout that uses them. Install for a right-click menu, a Doc… row, a pane button that opens a blank viewer beside it, and the current sheet layout. |
 
 ## Install
 
@@ -30,7 +30,7 @@ By hand:
 3. Check the installed mods:
 
    ```sh
-   for m in viewer viewer-files viewer-tabs viewer-new-menu; do
+   for m in viewer viewer-files viewer-tabs viewer-new-menu viewer-pane; do
      herdr-app check "$HOME/.config/herdr-app/mods/$m"
    done
    ```
@@ -80,4 +80,4 @@ By hand:
 
 ## License
 
-Apache-2.0 — see [LICENSE](LICENSE). The addon mods and the `dock-main` layout are clones of Herdr's shipped `files`, `sheet-tabs`, `new-menu` and `main` (v0.1.20), which are Apache-2.0 too. Their provenance is recorded in each `mod.json` and in the layout, and described in [the addons recipe](viewer-addons/RECIPE.md).
+Apache-2.0 — see [LICENSE](LICENSE). The addon mods and the `dock-main` layout are clones of Herdr's shipped `files`, `sheet-tabs`, `new-menu`, `sheet-pane` and `main` (v0.1.20), which are Apache-2.0 too. Their provenance is recorded in each `mod.json` and in the layout, and described in [the addons recipe](viewer-addons/RECIPE.md).
