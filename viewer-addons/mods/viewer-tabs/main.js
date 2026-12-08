@@ -57,7 +57,8 @@ export default class Tabs extends View {
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     if (!checking()) {
       // Window overlays don't survive restarts, so clear any stale popout id from a prior session.
-      setShared("viewer.notes-popout", null);
+      // Only when one is set: every setShared writes shared.json and re-renders every mod.
+      if (shared("viewer.notes-popout") != null) setShared("viewer.notes-popout", null);
       cx.spawn(async () => {
         for (;;) {
           if (await nextCommand() === "notes") {

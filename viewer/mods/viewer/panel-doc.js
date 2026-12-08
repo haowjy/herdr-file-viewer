@@ -38,11 +38,12 @@ export default class PanelDoc {
   // A space switch leaves (saves and closes) the open file, but the tab bar can hide this
   // slot before its next render, and Herdr re-renders no hidden view when the space changes.
   // A late leave loses nothing unless there are unsaved edits, so watch the space from a
-  // timer only while there are. The buffer's change notification renders this view when
-  // edits start and when they are saved, which arms and cancels the watch.
+  // timer only while there are, once a second: the edits are checkpointed to a draft anyway,
+  // so the leave (which saves them) only has to come soon. The buffer's change notification
+  // renders this view when edits start and when they are saved, which arms and cancels the watch.
   watchSpace(cx) {
     if (!this.doc.visit?.edit?.dirty || checking()) { this.stopWatch(); return; }
-    this.spaceTimer ??= cx.timer.every(200, () => {
+    this.spaceTimer ??= cx.timer.every(1000, () => {
       this.syncSpace();
       if (!this.doc.visit?.edit?.dirty) this.stopWatch();
     });
