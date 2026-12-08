@@ -535,6 +535,12 @@ export default class Picker {
     const pq = this.pathQuery(this.filter), query = this.filter.trim();
     this.results = []; this.at = 0;
     const index = this.index;
+    if (/^https?:\/\/\S+$/i.test(query)) {
+      // A pasted URL is its own row: Enter opens it in the browser, through a tunnel when it's remote.
+      this.results = targetRows([query]); this.status = "";
+      cx.notify();
+      return;
+    }
     if (!query) {
       this.results = targetRows((this.printed ?? []).slice(0, 100));
       this.status = this.terminalError ?? (!this.printed ? "Reading the terminal…"
