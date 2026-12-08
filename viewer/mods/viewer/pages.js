@@ -67,8 +67,10 @@ async function start(args) {
 }
 // The local port for a tunnel: `want` if it's free, else any. Free means on 127.0.0.1, where the
 // tunnel listens, and on ::1, because a browser opening `localhost` tries ::1 first and a
-// process holding that port there would get the page instead of the tunnel. The probe sockets
-// don't set SO_REUSEADDR: with it, macOS lets the bind past a listener on 0.0.0.0 or [::].
+// process holding that port there would get the page instead of the tunnel. Any bind error
+// but a missing ::1 counts as taken: Linux refuses ports below 1024 with EACCES, and ssh
+// would then fail to listen. The probe sockets don't set SO_REUSEADDR: with it, macOS lets
+// the bind past a listener on 0.0.0.0 or [::].
 const PICK_PORT = `import errno, socket, sys
 def free(port):
     for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
@@ -79,7 +81,7 @@ def free(port):
         try:
             s.bind((host, port))
         except OSError as e:
-            if e.errno == errno.EADDRINUSE:
+            if e.errno != errno.EADDRNOTAVAIL:
                 return False
         finally:
             s.close()
@@ -97,6 +99,7 @@ const pickPort = async want => {
   return Number(r.stdout.trim());
 };
 const slug = s => String(s).toLowerCase().replace(/[^a-z0-9-]/g, "-");
+const READY = "viewer-tunnel-ready";
 
 /** A tunnel to `host:port` on that machine, reused when one is up. Returns the port to open here.
  *  `host` is the one the link named (`localhost` or `127.0.0.1`): the remote sshd resolves
@@ -114,34 +117,37 @@ async function tunnel(on, port, host) {
     // remote `cat` is the session whose close ends ssh (with -N it would stay up with no channels).
     // global needs OpenSSH 9.7; 9.6 reads it as a channel type no channel has, and an older ssh
     // skips the option (IgnoreUnknown): either way the tunnel runs until stopped.
+    // ssh listens on the local port before it opens the session, so the remote command's
+    // READY line means the tunnel answers; ExitOnForwardFailure ends ssh when it can't listen.
     "--", "ssh", "-o", "IgnoreUnknown=ChannelTimeout", "-o", `ChannelTimeout=global=${IDLE}`,
-    "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `127.0.0.1:${local}:${host}:${port}`, m.target, "exec cat >/dev/null"]);
-  const ok = await exec("sh", ["-c", 'for i in $(seq 50); do nc -z 127.0.0.1 "$1" && exit 0; sleep 0.1; done; exit 1', "doc", String(local)]);
-  if (ok.code !== 0) {
-    const out = (await hc(["read", addr]).catch(() => ({ stdout: "" }))).stdout.trim();
-    await hc(["kill", addr]).catch(() => {});
-    throw new Error(out ? `The tunnel to ${on} didn't open: ${out}` : `The tunnel to ${on} didn't open`);
-  }
-  return local;
+    "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `127.0.0.1:${local}:${host}:${port}`, m.target,
+    `echo ${READY}; exec cat >/dev/null`]);
+  // hc wait sees only output printed after it starts. ssh's handshake outlasts the wait's start,
+  // but if the line came first the wait times out, and the read below still finds it.
+  const waited = await hc(["wait", addr, "--output", READY, "--timeout", "8", "--json"]).catch(() => null);
+  if (waited?.code === 0 && JSON.parse(waited.stdout).reason === "output") return local;
+  const out = (await hc(["read", addr]).catch(() => ({ stdout: "" }))).stdout.trim();
+  if (out.includes(READY)) return local;
+  await hc(["kill", addr]).catch(() => {});
+  throw new Error(out ? `The tunnel to ${on} didn't open: ${out}` : `The tunnel to ${on} didn't open`);
 }
 
-// The port a server printed when it started, labelled so `terminals()` carries it.
-async function portOf(address, cx) {
-  for (let i = 0; i < 30; i++) {
-    const port = Number(/port (\d+)/.exec((await hc(["read", address])).stdout)?.[1]);
-    if (port) { await hc(["label", address, `viewer.port=${port}`]); return port; }
-    await cx.sleep(100);
-  }
-  await hc(["kill", address]);
+// The port a server printed when it started, labelled so `terminals()` carries it. As with a
+// tunnel, a line printed before the wait started is found by the read after its timeout.
+async function portOf(address) {
+  await hc(["wait", address, "--output", "port ", "--timeout", "8", "--json"]).catch(() => null);
+  const port = Number(/port (\d+)/.exec((await hc(["read", address]).catch(() => ({ stdout: "" }))).stdout)?.[1]);
+  if (port) { await hc(["label", address, `viewer.port=${port}`]); return port; }
+  await hc(["kill", address]).catch(() => {});
   throw new Error("The page server didn't start (python3 3.7+ needed)");
 }
 
 /** Start a machine's page server (the person asked), or join the one starting, and its tunnel. */
-export async function serve(on, cx) {
+export async function serve(on) {
   const s = serverOn(on);
   const script = await readTextFile(`${appHome()}/mods/viewer/server.py`);
   const port = s?.port ?? await portOf(s?.address ?? await start(["--on", on, "--name", "viewer-pages", "--label", "viewer.kind=server",
-    "--label", `viewer.machine=${on}`, "--", "python3", "-u", "-c", script, `~/${ROOTS}`, String(IDLE)]), cx);
+    "--label", `viewer.machine=${on}`, "--", "python3", "-u", "-c", script, `~/${ROOTS}`, String(IDLE)]));
   return tunnel(on, port, "127.0.0.1");
 }
 

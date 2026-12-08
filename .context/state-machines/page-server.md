@@ -14,7 +14,7 @@ view, and a restarted Herdr, sees the same thing.
 stateDiagram-v2
   [*] --> starting: Serve, or Start it and open (serve)
   starting --> serving: server printed its port, labelled viewer.port
-  starting --> stopped: no port within 3 s (killed)
+  starting --> stopped: no port within 8 s (killed)
   serving --> stopped: Stop (hc kill)
   serving --> stopped: an hour without a connection
   stopped --> [*]
@@ -25,7 +25,7 @@ stateDiagram-v2
   banner; it never starts one by itself.
 - **`starting` is a live terminal without `viewer.port`.** `serverOn(on).port` is null then,
   and every view shows "Starting…". A second Serve joins the starting server instead of
-  launching another (`serve`, `:107`).
+  launching another (`serve`, `:146`).
 - **The idle stop needs no timer.** `server.py` waits for a connection in one `select` with a
   3600 s timeout; when it expires the loop ends, the process exits, and `--rm` removes the
   terminal. This happens whether or not Herdr is running.
@@ -38,18 +38,22 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
   [*] --> opening: a remote page or localhost URL opens (tunnel)
-  opening --> open: local port answers within 5 s
+  opening --> open: ssh printed the ready line within 8 s
   opening --> closed: no answer (killed, ssh output shown)
   open --> closed: Stop, or Stop on its page server
   open --> closed: an hour without traffic (OpenSSH 9.7+)
   closed --> [*]
 ```
 
-- **One tunnel per (machine, port)**, reused while it is up (`tunnel`, `:71`). Its local port is
+- **One tunnel per (machine, port)**, reused while it is up (`tunnel`, `:108`). Its local port is
   the remote port when that is free on the Mac, else any free one.
+- **`opening` ends on ssh's own word.** ssh listens on the local port before it opens the
+  session, so the remote command's ready line means the tunnel answers. One `hc wait --output`
+  catches it; a line printed before the wait started is found by the `hc read` after the
+  wait's timeout. The page server's `port N` line is read the same way (`portOf`, `:137`).
 - **The idle stop is ssh's.** `ChannelTimeout=global=3600` closes every channel after an hour
   without traffic, including the silent `cat` session, and ssh exits. Older ssh ignores the
   option (9.6 accepts it and does nothing), so there the tunnel stays `open` until stopped.
-- **Stopping a server stops its tunnels** (`stop`, `:52`). A server that stopped itself leaves
+- **Stopping a server stops its tunnels** (`stop`, `:53`). A server that stopped itself leaves
   its tunnel to stop on its own idle hour.
-- Change these diagrams with `serve`, `portOf` (`:96`), `tunnel`, `stop` or `server.py`.
+- Change these diagrams with `serve`, `portOf`, `tunnel`, `stop` or `server.py`.
