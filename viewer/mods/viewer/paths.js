@@ -90,6 +90,12 @@ const WATCH_BUDGET = 48;
 const watches = new Map();
 const pendingWatches = new Set();
 
+async function closeAncestor(dir) {
+  for (let up = dirname(dir), i = 0; i < 2 && up !== "/" && up !== home(); up = dirname(up), i++)
+    if (await exists(up)) return up;
+  return null;
+}
+
 async function watchFrom(entry, cx) {
   const { dir, listeners } = entry;
   const live = () => watches.get(dir) === entry;
@@ -117,31 +123,27 @@ async function watchFrom(entry, cx) {
   };
   let catchUp = false;
   while (live()) {
+    if (catchUp) publish([dir]);
     let changed = [];
     if (pendingWatches.size < WATCH_BUDGET) {
-      if (catchUp) publish([dir]);
       changed = await once(dir);
       // A folder that doesn't exist yet (a space's Notes before its first note) can't be
-      // watched; wait on the nearest folder above it that does instead of re-listing it
-      // every 10 seconds, unless that is a whole home or `/`.
-      const above = async () => {
-        let up = dirname(dir);
-        while (up !== "/" && !await exists(up)) up = dirname(up);
-        return up !== "/" && up !== home() ? up : null;
-      };
-      let up;
-      if (!changed.length && live() && !await exists(dir) && (up = await above())) {
-        do await once(up); while (live() && !await exists(dir) && (up = await above()));
+      // watched; wait on its parent or grandparent until it appears. A farther ancestor
+      // (macOS watches recursively, so a big tree wakes this on every change), a home or
+      // `/`, and a watch that ends empty (rejected, over budget) fall back to the 10 s check.
+      if (!changed.length && live() && !await exists(dir)) {
+        let up;
+        while (pendingWatches.size < WATCH_BUDGET && (up = await closeAncestor(dir))
+          && (await once(up)).length && live() && !await exists(dir));
         if (!live()) return;
-        catchUp = false;
-        publish([dir]);
-        continue;
+        if (await exists(dir)) { catchUp = true; continue; }
       }
     }
     if (!live()) return;
     // macOS watches recursively; only the listed folder and its direct children matter.
-    const near = changed.length ? changed.filter(c => c === dir || dirname(c) === dir) : [dir];
+    const near = changed.filter(c => c === dir || dirname(c) === dir);
     if (near.length) publish(near);
+    // An empty watch (rejected, cancelled, over budget) re-lists once every 10 s instead.
     catchUp = !changed.length;
     if (catchUp) await cx.sleep(10000);
   }

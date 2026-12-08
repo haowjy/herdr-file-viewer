@@ -101,7 +101,9 @@ Solid arrows are imports. Dotted arrows are the wake path below.
 - **One watch per folder** serves every view (`watchChildren`), within a budget of 48 of
   Herdr's 64 watch slots; folders over budget are re-checked every 10 seconds instead. A folder
   that doesn't exist yet (a space's Notes before its first note) is waited for with a watch on
-  the nearest folder above it that exists, never a whole home or `/`.
+  its parent or grandparent, never a whole home or `/`. Farther up, macOS's recursive watch
+  would wake on every change in a big tree, so that case, and any watch that ends empty
+  (rejected, over budget), falls back to the 10-second check rather than re-watching at once.
 - **Remote files have no watch and no timer.** `Viewer.noticeRemote`, called from render,
   checks size and mtime of the shown remote file and folder in one `stamps` call when the
   window comes back to the front, on a click in the view (at most every 5 s), and on any other
