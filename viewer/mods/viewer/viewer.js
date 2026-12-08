@@ -501,7 +501,7 @@ export default class Viewer {
   link(url, cx) {
     let target = url;
     try { target = decodeURIComponent(url); } catch { /* keep */ }
-    if (/^(https?|mailto):/i.test(target)) return openUrl(target, this.on);
+    if (/^(https?|mailto):/i.test(target)) return cx.spawn(cx => openUrl(target, this.on, cx));
     target = target.replace(/^file:\/\//, "").split("#")[0];
     if (!target) return;
     const path = normalize(target.startsWith("/") ? target : `${dirname(this.file)}/${target}`);
@@ -659,7 +659,7 @@ export function noticeFocus() {
 
 // HTML may open outside Herdr; PDF keeps an in-view Open button.
 export function openInViewer(path, on, cx, show) {
-  if (PAGE.test(path)) cx.spawn(async cx => { if (!await openPage(path, on)) { show(cx); cx.notify(); } });
+  if (PAGE.test(path)) cx.spawn(async cx => { if (!await openPage(path, on, cx)) { show(cx); cx.notify(); } });
   else {
     if (PDF.test(path)) cx.spawn(() => openExternal(path, on));
     show(cx);

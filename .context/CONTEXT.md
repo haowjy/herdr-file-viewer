@@ -134,10 +134,10 @@ server and the tunnels.
 |---|---|---|
 | The mods (QuickJS in Herdr's VM) | Mac | while Herdr runs |
 | Folder watches (`watchFolder`) | Mac, local folders only | while a view lists or shows the folder |
-| `stamps`, `list`, `isFile`, notes catalog, remote save (`REMOTE_WRITE`), paste receive, image `cat` | `on` the file's machine | one call |
+| `stamps`, `list`, `isFile`, notes catalog, remote save (`REMOTE_WRITE`), paste receive, image `cat` | `on` the file's machine | one call; local Notes create, search and `space.json` use `fs/promises`, and a local paste receives inside `paste.py` |
 | Picker `build` / `search` / `browse` (`PICKER` in `picker.js`) | the focused terminal's machine, Mac or `on` | one call; Herdr may kill a build when the picker closes |
 | `paste.py` reading the clipboard | Mac | one paste |
-| `mmdc`, `curl` (mermaid.ink, image URLs), `open` / `xdg-open` | Mac | one call |
+| `mmdc`, `curl` (image URLs), `open` / `xdg-open` (local files, PDFs, `mailto:`) | Mac | one call; http(s) URLs open through `cx.open_url`, mermaid.ink through `fetch` |
 | Page server (`server.py`, terminal `viewer-pages`) | `on` the page's machine | until stopped, or an hour without a connection |
 | Tunnel (`ssh -L`, terminal `viewer-tun-…`) | Mac, `cat` session on the machine | until stopped, or an hour without traffic (OpenSSH 9.7+) |
 

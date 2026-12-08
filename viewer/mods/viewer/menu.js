@@ -46,7 +46,7 @@ export default class Menu {
           const pic = await imageUrl(path);
           await copyImage(`${appHome()}/${pic.path}`, null);
         } },
-        { icon: "globe", label: "Open in browser", run: () => openUrl(path, on) }]
+        { icon: "globe", label: "Open in browser", run: cx => openUrl(path, on, cx) }]
       : [copy,
         { icon: "copy", label: "Copy image", run: () => copyImage(path, on) },
         { icon: "image", label: "Open in new tab", run: () => openDoc(path, on, "tab") }];
@@ -54,7 +54,7 @@ export default class Menu {
       { icon: "split-right", label: "Open in this tab", run: () => openDoc(path, on, "split", true) },
       { icon: "folder", label: "Open in new tab", run: () => openDoc(path, on, "tab", true) }];
     if (PAGE.test(path)) return [copy,
-      { icon: "globe", label: "Open in browser", run: () => openAny(path, on) },
+      { icon: "globe", label: "Open in browser", run: cx => openAny(path, on, cx) },
       { icon: "file-text", label: "Show source", run: () => openDoc(path, on) }];
     return [copy,
       { icon: "split-right", label: "Open in this tab", run: () => openDoc(path, on, "split") },
@@ -76,8 +76,8 @@ export default class Menu {
             closeOverlay(this.p.overlay);
             note?.choose(it.note);
           } else {
-            const done = it.run(cx);
-            cx.spawn(async () => { await done; closeOverlay(this.p.overlay); });
+            // run gets the task's cx: an open may wait on a tunnel before it reaches the browser.
+            cx.spawn(async cx => { await it.run(cx); closeOverlay(this.p.overlay); });
           }
         })
         .when(it.icon, el => el.child(svg(`mods/viewer/icons/${it.icon}.svg`).size(14).text_color(t.muted)))

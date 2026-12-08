@@ -165,6 +165,7 @@ export async function serve(on) {
   return tunnel(on, port, "127.0.0.1");
 }
 
+// Local files and mailto: links go to the system opener; http(s) goes through cx.open_url.
 // On Linux, xdg-open runs the desktop app in the foreground (blocking exec() until it exits or
 // times out), and /usr/bin/open may be openvt rather than xdg-open. Detach xdg-open with stdio
 // closed so exec() returns immediately after verifying the opener exists.
@@ -180,12 +181,15 @@ async function openInSystem(target) {
   if (r.code !== 0) throw new Error(r.stderr.trim() || "No system opener here");
 }
 
-export async function openUrl(url, on) {
+/** An http(s) or mailto: URL; a localhost one on another machine goes through a tunnel.
+ *  cx: an AsyncContext (the tunnel is awaited before the browser opens). */
+export async function openUrl(url, on, cx) {
   try {
+    if (!/^https?:/i.test(url)) return await openInSystem(url);
     const m = on && /^(https?:\/\/)(localhost|127\.0\.0\.1|0\.0\.0\.0)(?::(\d+))?/i.exec(url);
     const host = m?.[2] === "127.0.0.1" ? "127.0.0.1" : "localhost";
     if (m) url = url.replace(m[0], `${m[1]}localhost:${await tunnel(on, Number(m[3] || 80), host)}`);
-    await openInSystem(url);
+    cx.open_url(url);
   } catch (e) { notify({ title: "Could not open", body: `${url}: ${e.message ?? e}`, level: "error" }); }
 }
 
@@ -203,8 +207,8 @@ export async function openExternal(file, on) {
 }
 
 /** A page in the browser: from disk on this computer; through the machine's page server elsewhere.
- *  False when that machine isn't serving pages: the caller asks the person. */
-export async function openPage(file, on, local = null) {
+ *  False when that machine isn't serving pages: the caller asks the person. cx: an AsyncContext. */
+export async function openPage(file, on, cx, local = null) {
   if (!on) {
     try { await openInSystem(file); }
     catch (e) { notify({ title: "Could not open page", body: `${file}: ${e.message ?? e}`, level: "error" }); }
@@ -216,7 +220,7 @@ export async function openPage(file, on, local = null) {
     const allow = await exec("sh", ["-c", ALLOW, "doc", file, ROOTS], { on });
     if (allow.code !== 0) throw new Error(allow.stderr.trim() || "couldn't allow its folder");
     const port = local ?? await tunnel(on, server.port, "127.0.0.1");
-    await openInSystem(`http://localhost:${port}${file.split("/").map(encodeURIComponent).join("/")}`);
+    cx.open_url(`http://localhost:${port}${file.split("/").map(encodeURIComponent).join("/")}`);
   }
   catch (e) { notify({ title: "Could not open page", body: `${file}: ${e.message ?? e}`, level: "error" }); }
   return true;
@@ -224,8 +228,8 @@ export async function openPage(file, on, local = null) {
 
 /** Open whatever a path or URL is: a doc in Herdr, a page or URL in the browser. A remote page
  *  on a machine that isn't serving pages opens as a doc tab, which offers to start it. */
-export async function openAny(target, on, place) {
-  if (/^https?:/i.test(target)) await openUrl(target, on);
+export async function openAny(target, on, cx, place) {
+  if (/^https?:/i.test(target)) await openUrl(target, on, cx);
   else if (PDF.test(target)) await openExternal(target, on);
-  else if (!PAGE.test(target) || !await openPage(target, on)) openDoc(target, on, place);
+  else if (!PAGE.test(target) || !await openPage(target, on, cx)) openDoc(target, on, place);
 }

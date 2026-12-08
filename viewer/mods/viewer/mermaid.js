@@ -2,8 +2,9 @@
 // GPUI can't draw <foreignObject>, so labels must be plain SVG text (htmlLabels: false).
 // Uses a local mermaid-cli when installed, else mermaid.ink once the person agrees (the
 // diagram's source leaves this computer).
-import { randomUUID } from "crypto";
-import { mkdir, readdir, unlink, writeFile } from "fs/promises";
+import { Buffer } from "buffer";
+import { createHash, randomUUID } from "crypto";
+import { mkdir, readdir, readFile, unlink, writeFile } from "fs/promises";
 import { exec, readTextFile, writeTextFile, appHome, settings, theme, checking } from "herdr";
 import { sweepCache } from "./image.js";
 
@@ -21,16 +22,9 @@ async function knownCached() {
   return cachedFiles = new Set(names);
 }
 
-function hash(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
-function b64url(s) {
-  const bytes = [...unescape(encodeURIComponent(s))].map(c => c.charCodeAt(0)), t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
-    out += t[(n >> 18) & 63] + t[(n >> 12) & 63] + (i + 1 < bytes.length ? t[(n >> 6) & 63] : "") + (i + 2 < bytes.length ? t[n & 63] : "");
-  }
-  return out;
-}
+const hash = s => createHash("sha256").update(s).digest("hex").slice(0, 16);
+// The runtime's Buffer has no "base64url"; mermaid.ink takes the URL-safe alphabet unpadded.
+const b64url = s => Buffer.from(s, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const isSvg = s => typeof s === "string" && s.trimStart().startsWith("<svg") && !s.includes("foreignObject");
 
 // image() rasterises an SVG at the size it declares, and mermaid writes width="100%": give each
@@ -53,12 +47,13 @@ let cli, cliLookup;
 export function findCli() {
   if (cli !== undefined) return Promise.resolve(cli);
   return cliLookup ??= (async () => {
-    const r = await exec("sh", ["-c", 'command -v mmdc || "${SHELL:-/bin/zsh}" -lic "command -v mmdc" 2>/dev/null | tail -n 1']).catch(() => null);
-    const path = r?.stdout.trim() ?? "";
+    // The last line says whether Chrome is there: one process for both questions.
+    const r = await exec("sh", ["-c", '{ command -v mmdc || "${SHELL:-/bin/zsh}" -lic "command -v mmdc" 2>/dev/null; } | tail -n 1; if [ -x "$1" ]; then echo chrome; else echo -; fi', "mmdc", CHROME]).catch(() => null);
+    const [path = "", chrome] = r?.stdout.trim().split("\n").slice(-2) ?? [];
     let found = null;
     if (path.startsWith("/")) {
       found = [path];
-      if ((await exec("test", ["-x", CHROME]).catch(() => null))?.code === 0) {
+      if (chrome === "chrome") {
         await ensureDir();
         const cfg = `${appHome()}/${DIR}/puppeteer.json`, text = JSON.stringify({ executablePath: CHROME, headless: true });
         await writeTextFile(cfg, text, await readTextFile(cfg).catch(() => null)).catch(() => {});
@@ -76,7 +71,7 @@ async function runMmdc(cmd, src, abs, cfg, signal) {
   let running = true;
   const killRunning = () => {
     if (!running) return;
-    void exec("sh", ["-c", 'pid=$(cat "$1" 2>/dev/null); case $pid in ""|*[!0-9]*) ;; *) kill -TERM "$pid" 2>/dev/null ;; esac', "_", pidFile]).catch(() => {});
+    void readFile(pidFile, "utf8").then(pid => /^\d+$/.test(pid.trim()) && exec("kill", ["-TERM", pid.trim()])).catch(() => {});
   };
   const unregister = signal?.onAbort?.(killRunning);
   try {

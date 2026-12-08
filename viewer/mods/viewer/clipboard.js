@@ -41,9 +41,8 @@ export async function pasteImage(editor, dir, current, on = null) {
   editor.replace(`![](${name})`);
 }
 
-const CLIP = String.raw`if command -v osascript >/dev/null 2>&1; then
-  osascript -e 'on run argv' -e 'set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)' -e 'end run' "$1"
-elif [ -n "$WAYLAND_DISPLAY$WAYLAND_SOCKET" ] && command -v wl-copy >/dev/null 2>&1; then
+// Linux: wl-copy reads the image from stdin, so a shell picks the tool and redirects.
+const CLIP = String.raw`if [ -n "$WAYLAND_DISPLAY$WAYLAND_SOCKET" ] && command -v wl-copy >/dev/null 2>&1; then
   wl-copy --type "$2" < "$1"
 elif command -v xclip >/dev/null 2>&1; then
   xclip -selection clipboard -t "$2" -i "$1"
@@ -68,8 +67,9 @@ export async function copyImage(path, on) {
   try {
     let use = on ? (await cacheFor(path, on)).local : path;
     let mime = await imageType(use);
+    const mac = window()?.platform === "macos";
     // macOS's clipboard takes PNG here: convert anything else with sips.
-    if (mime !== "image/png" && window()?.platform === "macos") {
+    if (mime !== "image/png" && mac) {
       const dir = `${appHome()}/data/images`;
       await mkdir(dir, { recursive: true });
       png = `${dir}/clip-${Date.now()}-${Math.random().toString(36).slice(2)}.png`;
@@ -77,7 +77,9 @@ export async function copyImage(path, on) {
       if (conv.code !== 0) throw new Error(conv.stderr.trim() || "Couldn't convert the image to PNG");
       use = png; mime = "image/png";
     }
-    const r = await exec("sh", ["-c", CLIP, "doc", use, mime]);
+    const r = mac
+      ? await exec("osascript", ["-e", "on run argv", "-e", "set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)", "-e", "end run", use])
+      : await exec("sh", ["-c", CLIP, "doc", use, mime]);
     if (r.code !== 0) throw new Error(r.stderr.trim() || "Clipboard write failed");
     notify({ title: "Image copied", body: basename(path), level: "success", timeout: 2000 });
   } catch (e) { notify({ title: "Couldn't copy image", body: e.message ?? String(e), level: "error" }); }

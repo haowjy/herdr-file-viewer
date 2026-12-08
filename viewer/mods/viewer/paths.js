@@ -27,7 +27,7 @@ const homes = new Map();
 export async function homeOf(on) {
   if (!on) return home();
   if (!homes.has(on)) {
-    const h = (await exec("sh", ["-c", 'printf %s "$HOME"'], { on })).stdout.trim();
+    const h = (await exec("printenv", ["HOME"], { on })).stdout.trim();
     if (!h.startsWith("/")) throw new Error(`Can't find the home folder on ${on}`);
     homes.set(on, h);
   }
@@ -39,7 +39,7 @@ export async function expand(path, on) {
 }
 /** Does this path name a file (rather than a folder or nothing)? */
 export async function isFile(path, on) {
-  const r = await exec("sh", ["-c", 'test -f "$1"', "doc", path], { on });
+  const r = await exec("test", ["-f", path], { on });
   return r.code === 0;
 }
 /** Absolute → `~/x` for display, when the home is already known. */

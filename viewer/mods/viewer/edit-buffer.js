@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "crypto";
 import { exists, readFile, unlink } from "fs/promises";
 import { appHome, exec, notify, readTextFile, writeTextFile } from "herdr";
-import { basename } from "./paths.js";
+import { basename, stamps } from "./paths.js";
 
 const message = error => error?.message ?? String(error);
 // Herdr does not give stale writes or the 1 MiB read cap machine-readable codes.
@@ -15,9 +15,9 @@ function formatSize(bytes) {
 }
 
 async function fileSize(path, on) {
-  const r = await exec("python3", ["-c", "import os,sys; print(os.stat(sys.argv[1]).st_size)", path], { on }).catch(() => null);
-  const bytes = Number(r?.code === 0 ? r.stdout.trim() : NaN);
-  return Number.isFinite(bytes) && bytes > 0 ? bytes : null;
+  const [stamp] = await stamps([path], on).catch(() => []);
+  const bytes = Number(stamp?.split(":")[0]);
+  return bytes > 0 ? bytes : null;
 }
 
 async function readErrorFor(error, path, on) {

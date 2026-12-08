@@ -31,8 +31,8 @@ export default class Doc extends View {
     // Close after opening: a remote page may wait on its tunnel, and a closed popup's work may stop.
     if (p.open) {
       this.opening = p.open.path;
-      cx.spawn(async () => {
-        await openAny(p.open.path, p.open.on);
+      cx.spawn(async cx => {
+        await openAny(p.open.path, p.open.on, cx);
         if (p.overlay) closeOverlay(p.overlay);
       });
       return;
