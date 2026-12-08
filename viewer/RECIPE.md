@@ -1,6 +1,6 @@
 # Viewer
 
-Read files inside Herdr: Markdown rendered as text (including inline images), Mermaid fences drawn as diagrams, image files shown in the body, CSV as a table, HTML pages opened in your browser, PDFs opened in your system viewer, and other text files shown as highlighted code (editable for local files). A folder list sits beside the file, and Cmd-O (Ctrl-Shift-I off macOS) finds docs and localhost URLs the focused terminal printed.
+Read files inside Herdr: Markdown rendered as text (including inline images), Mermaid fences drawn as diagrams, image files shown in the body, CSV as a table, HTML pages opened in your browser, PDFs opened in your system viewer, and other text files shown as highlighted code, editable here and on other machines. A folder list sits beside the file, and Cmd-O (Ctrl-Shift-I off macOS) finds docs and localhost URLs the focused terminal printed.
 
 ![Viewer](preview.png)
 
@@ -53,7 +53,7 @@ Read files inside Herdr: Markdown rendered as text (including inline images), Me
 ## Watch out
 
 - Only the root `View` gets `close(cx)`. `cx.new()` returns an Entity with no child methods to call, so the root keeps a plain mode object and calls its cleanup directly.
-- Herdr windows are not resizable. Size comes from `width`/`height` on `openOverlay`, or from content. The popout omits those (except Expand) and sets a pixel frame. Right/bottom drags change that frame live. Left/top cannot shift Herdr's origin without a reopen, so those drags apply `at` on mouse-up. Do not offset the content with `left`/`top`: the overlay stays put and a empty strip shows.
+- Herdr windows are not resizable. Size comes from `width`/`height` on `openOverlay`, or from content. The popout omits those (except Expand) and sets a pixel frame. Only the bottom-right corner resizes, changing that frame live: a mod can't move a window's top left (reopening a keyed window keeps its place), so there are no left or top edges. Do not offset the content with `left`/`top`: the overlay stays put and an empty strip shows.
 
 - `shortcuts.js` binds actions in the viewer’s GPUI key contexts (`ViewerDocument`, `ViewerClipboard`) instead of broadcasting commands through `mod:viewer` in `keys.json`. Off macOS it binds `ctrl-shift-c` and `ctrl-shift-v` in `ViewerClipboard` (and `ctrl-shift-c` in `ViewerDocument` for Preview selection), leaving Herdr's terminal bindings untouched. Each full-height root tracks a focus handle so clicks on blank space give it the keyboard. Native inputs, the editor and the folder list retain their own focus; Save and Toggle travel up to the viewer that contains them. The Notes list has no editor shortcuts. Toggle is Cmd-E on macOS so Ctrl-E still goes to the editor. When Edit gives way to Preview, move focus to the root before removing the editor.
 - The picker's index files stay in `~/.cache/herdr-viewer/picker/` on the indexed machine after the picker closes: a build reuses one for 60 seconds and deletes any not read or written for 10 minutes. A build killed when the picker closes publishes nothing; its staging file goes in the same sweep.

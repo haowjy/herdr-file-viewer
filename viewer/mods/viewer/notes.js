@@ -463,7 +463,7 @@ export class NotesWindow extends NotesList {
       get autosave() { return !notes.state?.on; },
       popout: true,
       inbox: this.inbox,
-      // Polls the open note when it lives on another machine.
+      // Checks the open note on another machine when the person comes back to it.
       remoteVisible: () => this.isCurrent(),
       link: path => openDoc(path, this.state?.on ?? null, "tab"),
       current: () => this.isCurrent(),

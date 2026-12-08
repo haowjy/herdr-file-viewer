@@ -1,6 +1,7 @@
 // The folder list beside a doc: one row with the folder controls and a box that filters or
 // takes a path, then "..", then the folder's entries. The document header owns the path crumbs.
-// It keeps itself current: a watch on this computer, `revalidate` from the owner's poll elsewhere.
+// It keeps itself current: a watch on this computer; elsewhere `revalidate` when the owner
+// checks its remote stamps (the person coming back, a Preview click, Reload).
 // The owner decides what a chosen file does and draws it.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
