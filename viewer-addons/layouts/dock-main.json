@@ -380,7 +380,7 @@
                       "lone": true,
                       "header": {
                         "content": {
-                          "mod": "sheet-pane"
+                          "mod": "viewer-pane"
                         },
                         "program_background": true,
                         "height": 32
