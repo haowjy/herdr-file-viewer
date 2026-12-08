@@ -7,9 +7,9 @@ machines: [state-machines/index.md](state-machines/index.md).
 
 ## Two pieces
 
-`viewer/mods/viewer/` is the core and needs nothing else. `viewer-addons/` holds three clones of
+`viewer/mods/viewer/` is the core and needs nothing else. `viewer-addons/` holds four clones of
 Herdr 0.1.20 mods (`viewer-files` from `files`, `viewer-tabs` from `sheet-tabs`,
-`viewer-new-menu` from `new-menu`) and `dock-main.json`, a clone of the `main` layout. A mod
+`viewer-new-menu` from `new-menu`, `viewer-pane` from `sheet-pane`) and `dock-main.json`, a clone of the `main` layout. A mod
 can't import another mod's files, so the addons reach the core only through these seams, and
 each one is a contract both sides must change together:
 
@@ -18,9 +18,9 @@ each one is a contract both sides must change together:
 | Layout blocks `{mod: "viewer", props: {panel: true}}` (`files-doc`) and `{notes: true}` (`notes`) | `dock-main.json` → `PanelDoc`, `Notes` | a block id changes: `PanelDoc`, `Notes` and `viewer-tabs` look up `panel`, `panel-body`, `files-doc` and `notes` by id |
 | VM mailbox `globalThis[Symbol.for("viewer.open-panel")] = {path, on, space}` | `viewer-files` click → `PanelDoc.render` | the key or shape changes on one side. Every mod runs in one VM, so the global is shared; `PanelDoc` takes it once and deletes it, and a restart can't replay it |
 | `openOverlay({mod: "viewer", props})` | `viewer-files` (`menu`, `open`), `viewer-tabs` (`notes` window, key `viewer-notes`) → `main.js` dispatch | the props names in `main.js` change, or a menu's row count changes without the caller's popup height (`rows * 30 + 8`) |
-| `tab.new` / `pane.split` with `mod: "viewer"` | `viewer-new-menu` Doc… (`{dir, on, empty: true}`), `viewer-files` folder double-click (`{dir, on}`) → `DocTab` | the props drift from `DocTab.toTab()` in `doc-tab.js` |
+| `tab.new` / `pane.split` with `mod: "viewer"` | `viewer-new-menu` Doc… and the `viewer-pane` header button (`{dir, on, empty: true}`), `viewer-files` folder double-click (`{dir, on}`) → `DocTab` | the props drift from `DocTab.toTab()` in `doc-tab.js` |
 | `${appHome()}/mods/viewer/paste.py` | `viewer-files/clipboard.js` → the core's paste helper | `paste.py`'s arguments or output change |
-| `mods/viewer/icons/file-text.svg` | `viewer-new-menu` | the icon is renamed |
+| `mods/viewer/icons/file-text.svg` | `viewer-new-menu`, `viewer-pane` | the icon is renamed |
 | `link_handlers: ["viewer"]` | the layout → `link.js` | a custom layout leaves it out: Cmd-click on terminal paths stops reaching the viewer |
 
 ## The core mod

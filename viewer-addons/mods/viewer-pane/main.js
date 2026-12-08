@@ -36,11 +36,12 @@ function programInk(theme, background) {
 export default class Pane extends View {
   init() { this.hovered = false; }
 
-  // A blank viewer beside this pane, browsing its folder on its machine (a mod pane has no
-  // folder: the space's). Keep the props in step with the viewer's own empty tab (Doc…).
+  // A blank viewer beside this pane, browsing its folder on its machine: a remote pane's id
+  // carries "machine/" (a mod pane has no folder: the space's). Keep the props in step with
+  // DocTab.toTab() in the core viewer, like the Doc… row.
   viewerBeside(pane, p) {
     const space = spaces().find(s => s.active);
-    const on = p.terminal?.includes("/") ? p.terminal.split("/")[0] : space?.machine ?? null;
+    const on = pane.includes("/") ? pane.split("/")[0] : null;
     run("pane.split", { direction: "right", pane, mod: "viewer", props: { dir: p.cwd || space?.folder || null, on, empty: true } });
   }
 

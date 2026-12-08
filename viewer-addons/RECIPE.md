@@ -19,7 +19,7 @@ Four small clones of Herdr's own panels, plus a cloned layout that uses them. Th
 - The Files panel handles paste only while it has keyboard focus. `viewer-files` runs the core viewer's `paste.py`. It uses local clipboard tools and `python3` on the app and destination machines. A paste can total up to 4 GiB locally or 512 MiB remotely. Images use 0666 minus the destination process’s umask; copied files keep their read, write and execute permissions where supported.
 - `viewer-tabs` opens `viewer-new-menu` from `+` at 250×543 px instead of the shipped `new-menu`, and treats `files-doc` as part of `files` so the Files button stays lit and per-space panel memory doesn't snap back. Everything else about the tab bar is unchanged.
 - `viewer-new-menu` reads the folder from the focused pane, falling back to the focused terminal's cwd or the active space's folder, on that machine. **Doc…** calls `tab.new` with `mod: "viewer"` and `{dir, on, empty: true}`, making a blank viewer in that folder. The folder is read at click time, before `tab.new` changes focus.
-- `viewer-pane` adds a viewer button before split, zoom and close in the pane header. It calls `pane.split` right of that pane with `mod: "viewer"` and `{dir, on, empty: true}`: the pane's folder on the pane's machine (a mod pane has none, so the active space's).
+- `viewer-pane` adds a viewer button before split, zoom and close in the pane header. It calls `pane.split` right of that pane with `mod: "viewer"` and `{dir, on, empty: true}`: the pane's folder on the pane's machine, from the `machine/` prefix of a remote pane's id (a mod pane has no folder, so the active space's).
 - The layout is installed, not switched to. Pick it with `cmd-shift-l`; `ctrl-alt-shift-escape` always returns to Herdr's default.
 
 ## Built from
@@ -38,7 +38,7 @@ Four small clones of Herdr's own panels, plus a cloned layout that uses them. Th
 - Names must stay unique. If `viewer-tabs`, `viewer-files`, `viewer-new-menu`, `viewer-pane` or `dock-main` already exist, rename every reference together: the layout's `mod` values, `openOverlay` mod names and the mods' own asset paths.
 - The mailbox lives in the VM so a panel mounting for the first time gets the click and a restart cannot replay it.
 - A popup needs its height up front. The viewer's `menu` mode always draws three rows for a file and `viewer-files` sizes its popup to `rows * 30 + 8`; changing the menu's row count means changing both.
-- The Doc… row's props must stay in step with `DocTab.toTab()` in the core piece's `doc-tab.js`, or blank docs will behave differently depending on how they were opened.
+- The Doc… row's and the pane button's props must stay in step with `DocTab.toTab()` in the core piece's `doc-tab.js`, or blank docs will behave differently depending on how they were opened.
 - This piece does nothing without the `viewer` mod installed. It does not switch layouts for you.
 
 ## Done when
