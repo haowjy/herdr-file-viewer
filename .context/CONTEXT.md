@@ -106,9 +106,15 @@ Solid arrows are imports. Dotted arrows are the wake path below.
   (rejected, over budget), falls back to the 10-second check rather than re-watching at once.
 - **Remote files have no watch and no timer.** `Viewer.noticeRemote`, called from render,
   checks size and mtime of the shown remote file and folder in one `stamps` call when the
-  window comes back to the front, on a click in the view (at most every 5 s), and on any other
-  render at most every 30 s. A hidden view doesn't render, so it never checks; an idle window
-  doesn't render either, so nothing runs while the person is away.
+  person comes back: the window to the front, or focus having moved since this view's last
+  render. Herdr never renders a hidden copy, so a doc tab can't see focus leave and return;
+  every copy of the viewer mod counts focus moves in shared module state when it renders
+  (`noticeFocus`, from `Doc.render`), and in `dock-main` the Notes sidebar renders on every
+  tab switch. Without another shown viewer copy, a tab switch and back looks like no move, and
+  the Reload button covers it. A click in Preview checks at most every 5 s (Edit has none: the save's
+  `expected` text catches a change), and the header's Reload button checks at once. Any other
+  render checks nothing: busy agents re-render a view all the time, which made a render-time
+  check a poll. A hidden view doesn't render, so it never checks.
 - **The picker** reads the focused terminal's printed paths, builds a project index only on the
   first search keystroke, and hands a chosen file to a Viewer under it through `openHere` in
   `doc-tab.js` (which posts to that Viewer's `Inbox`). Its index: [picker-index.md](state-machines/picker-index.md).

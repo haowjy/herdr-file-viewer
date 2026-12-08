@@ -1,7 +1,7 @@
 // The shown file and its frame, shared by DocTab, PanelDoc and Notes.
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, Editor } from "gpui-base";
-import { theme, notify, openOverlay, window } from "herdr";
+import { theme, notify, openOverlay, window, focused } from "herdr";
 import { DOC, PAGE, IMG, PDF, basename, dirname, normalize, expand, watchChildren, previewable, stamps } from "./paths.js";
 import { openDoc, openUrl, openExternal, openPage } from "./pages.js";
 import { imageFor, drawImages, forgetImages } from "./image.js";
@@ -196,14 +196,16 @@ export default class Viewer {
   }
 
   // A remote file or folder has no watch and no timer: its stamps are checked when the person
-  // comes back to it. Called from render, which Herdr runs while the view is shown and its
-  // reads (window, focus, layout, terminals) change, and never while it is hidden: the window
-  // coming back to the front checks at once, any other render at most every 30 s, and a
-  // click in the view (`clicked`) at most every 5 s.
+  // comes back to it, on a click in Preview, and with the header's Reload button. Render runs
+  // while the view is shown and its reads change, never while it is hidden, so "came back" is
+  // the window returning to the front or focus having moved (`noticeFocus`) since this view's
+  // last render. Edit has no click check: a save checks the disk itself.
   noticeRemote(cx) {
-    const win = window(), was = this.looking;
-    this.looking = this.remoteShown() && win.active;
-    if (this.looking) this.checkRemote(cx, was ? 30000 : 2000);
+    const moves = noticeFocus(), shown = Boolean(this.remoteShown() && window().active);
+    const back = shown && (!this.shown || moves !== this.focusMoves);
+    this.shown = shown;
+    this.focusMoves = moves;
+    if (back) this.checkRemote(cx, 2000);
   }
 
   remoteShown() {
@@ -223,7 +225,7 @@ export default class Viewer {
 
   clicked(cx) {
     this.host.interacted?.();
-    if (this.remoteShown()) this.checkRemote(cx, 5000);
+    if (this.visit?.mode !== "edit" && this.remoteShown()) this.checkRemote(cx, 5000);
   }
 
   async poll(cx) {
@@ -524,7 +526,10 @@ export default class Viewer {
       .border_b(1).border_color(t.border).text_size(textSize)
       .children(leading).child(title)
       .when(this.canSwitch, el => el.child(this.modeSwitch(t)))
-      .child(div().flex_1()).children(trailing);
+      .child(div().flex_1())
+      .when(Boolean(this.visit?.on), el => el.child(button("viewer-reload",
+        { icon: "refresh-cw", tip: `Reload from ${this.visit.on}` }, cx => this.checkRemote(cx, 0), t)))
+      .children(trailing);
   }
 
   bannerBar(visit, t) {
@@ -640,6 +645,16 @@ export default class Viewer {
         .when(Boolean(this.host.popout), el => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
         .child(this.body(t)), t));
   }
+}
+
+// Herdr never renders a hidden copy, so a doc in another tab can't see focus leave and come
+// back. Every copy of this mod records where focus is when it renders (Doc.render), and a view
+// that finds the count moved since its own last render knows focus went elsewhere meanwhile.
+let focusAt, focusMoves = 0;
+export function noticeFocus() {
+  const f = focused(), at = `${f?.space} ${f?.tab} ${f?.pane ?? f?.terminal}`;
+  if (at !== focusAt) { focusAt = at; focusMoves++; }
+  return focusMoves;
 }
 
 // HTML may open outside Herdr; PDF keeps an in-view Open button.
