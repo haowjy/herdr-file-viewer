@@ -536,7 +536,7 @@ export default class Picker {
     this.results = []; this.at = 0;
     const index = this.index;
     if (/^https?:\/\/\S+$/i.test(query)) {
-      // A pasted URL is its own row: Enter opens it in the browser, through a tunnel when it's remote.
+      // A pasted URL is its own row: Enter opens it in the browser, through a tunnel when it's localhost on a remote machine.
       this.results = targetRows([query]); this.status = "";
       cx.notify();
       return;
