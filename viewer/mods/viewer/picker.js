@@ -98,7 +98,6 @@ async function candidates(lines, cx) {
   return seen;
 }
 
-
 async function pickerExec(on, action, ...args) {
   const r = await python("picker.py", [action, ...args], { on });
   if (r.code !== 0) throw new Error(r.stderr.trim() || "Picker command failed");
@@ -146,7 +145,6 @@ export default class Picker {
     this.input.focus();
     this.handle = cx.focus_handle();
     if (checking()) return;
-    cx.timer.after(400, () => this.input.focus());
 
     if (terminal) cx.spawn(async cx => {
       try {

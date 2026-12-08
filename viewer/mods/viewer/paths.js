@@ -51,9 +51,10 @@ export function tilde(path, on) {
 /** A folder as the person reads it: `homebox:~/x`, or `~/x` here. */
 export const where = (dir, on) => `${on ? on + ":" : ""}${tilde(dir, on)}`;
 
-/** Entries of a folder, folders first, without `.git`. */
+/** Entries of a folder, folders first, without `.git`: the first 10,000 the shell globs (sorted
+ *  by name), which the filter box searches; the list draws 500 of them. */
 export async function list(dir, on) {
-  const script = 'for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; n=${p##*/}; [ "$n" = .git ] && continue; if [ -d "$p" ]; then k=d; else k=f; fi; printf "%s\\0%s\\0" "$k" "$n"; done; test -d "$1"';
+  const script = 'i=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; n=${p##*/}; [ "$n" = .git ] && continue; if [ -d "$p" ]; then k=d; else k=f; fi; printf "%s\\0%s\\0" "$k" "$n"; i=$((i+1)); [ "$i" -ge 10000 ] && break; done; test -d "$1"';
   const r = await exec("sh", ["-c", script, "doc", dir], { on });
   if (r.code !== 0) throw new Error(r.stderr.trim() || `Cannot list ${dir}`);
   const f = r.stdout.split("\0"), out = [];

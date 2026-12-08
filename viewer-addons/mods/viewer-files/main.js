@@ -2,7 +2,7 @@
 // HTML pages open in the browser, PDFs open in the system app, and right-click shows the viewer menu.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, v_virtual_list, VirtualListScrollHandle, Scrollbar } from "gpui-base";
-import { spaces, panes, focused, exec, watchFolder, theme, settings, window, layout, props, openOverlay, run } from "herdr";
+import { spaces, panes, focused, exec, watchFolder, theme, window, layout, props, openOverlay, run } from "herdr";
 import { pasteInto, pasteKey } from "./clipboard.js";
 
 // HTML pages and PDFs go through the viewer's one-row popup; right-click opens the viewer's
@@ -96,26 +96,9 @@ function sameMarks(a, b) {
 // refresh with folders open is one round trip. `folders`: [{path, selected}], where
 // selected names an entry kept even past the 500-entry cut.
 async function directories(folders, on) {
-  const windowsDirectory = async path => {
-    // Windows PowerShell otherwise uses the console code page; exec decodes UTF-8.
-    // Links keep directory attributes even when dangling; check their target.
-    // Other reparse points (OneDrive's folders) have no LinkType and are folders.
-    // PowerShell reads curly single quotes as quotes too, so they're doubled like '.
-    const r = await exec("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Where-Object Name -ne '.git' | Select-Object -First 501 | ForEach-Object { @{ name=$_.Name; dir=($_.PSIsContainer -and (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $_.LinkType -or ($_.Target -and [IO.Directory]::Exists(([IO.Path]::Combine([IO.Path]::GetDirectoryName($_.FullName), $_.Target[0])))))) } }) | ConvertTo-Json -Compress } '" + path.replace(/['‘’‚‛]/g, "$&$&") + "'"], { on });
-    if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
-    const result = JSON.parse(r.stdout || "[]");
-    return Array.isArray(result) ? result : [result];
-  };
-  const windows = async () => { const out = []; for (const { path } of folders) out.push(await windowsDirectory(path)); return out; };
-  if (!on && window()?.platform === "windows" && !settings()?.wsl) return windows();
   // Per folder: kind/name pairs, then "e" and whether it was a folder.
   const script = 'while [ "$#" -gt 1 ]; do d=$1; s=$2; shift 2; n=0; if [ -n "$s" ] && [ -f "$d/$s" ]; then printf "f\\0%s\\0" "$s"; n=1; fi; for p in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; if [ "$name" = .git ] || [ "$name" = "$s" ]; then continue; fi; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; if [ -d "$d" ]; then printf "e\\0ok\\0"; else printf "e\\0no\\0"; fi; done';
-  let r;
-  try { r = await exec("sh", ["-c", script, "files", ...folders.flatMap(({ path, selected }) => [path, selected ?? ""])], { on }); }
-  catch (e) {
-    if (on && String(e).includes("cannot start sh: program not found")) return windows();
-    throw e;
-  }
+  const r = await exec("sh", ["-c", script, "files", ...folders.flatMap(({ path, selected }) => [path, selected ?? ""])], { on });
   if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
   const fields = r.stdout.split("\0"), out = [];
   let entries = [];

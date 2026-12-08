@@ -30,7 +30,6 @@ async function readErrorFor(error, path, on) {
   return { text: `Can't read file: ${message(error)}`, tooLarge: false };
 }
 
-
 // hc reports its own failures as JSON on stderr; the script's are its last line.
 function hcError(stderr) {
   const last = stderr.trim().split("\n").at(-1) ?? "";

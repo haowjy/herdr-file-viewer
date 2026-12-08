@@ -21,7 +21,7 @@ export async function noteFolder(space, mode = "none") {
   return { dir: `${root}/${names[0] ?? slug + suffix}`, rows: [] };
 }
 
-
+// space.json is written as that machine sees the space, so its own Herdr app agrees.
 export async function prepareNoteFolder(dir, space) {
   const meta = JSON.stringify({ id: localId(space), name: space.name, machine: null, folder: space.folder }, null, 2) + "\n";
   const on = space.machine ?? null;
@@ -44,7 +44,6 @@ export function noteFilename(input) {
   const file = `${name}.md`;
   return noteFile(file) ? file : null;
 }
-
 
 async function catalog(dir, on, mode, { query = "", suffix = "", fallback = "" } = {}) {
   const result = await python("notes.py", ["catalog", dir, suffix, fallback, mode, query], { on });
@@ -74,7 +73,6 @@ export async function searchNotes(dir, query, on) {
   return new Set((await catalog(dir, on, "search", { query })).rows.map(([file]) => file));
 }
 
-
 export async function createNote(dir, requested, on) {
   if (requested != null && !noteFile(requested)) throw new Error("Use a file name without slashes or line breaks");
   if (!on) return createLocal(dir, requested);
@@ -97,7 +95,6 @@ async function createLocal(dir, requested) {
     catch (e) { if (requested || !await exists(path)) throw e; }
   }
 }
-
 
 export async function renameNote(oldPath, newPath, virtual, on) {
   const result = await python("notes.py", ["rename", oldPath, newPath, String(virtual)], { on });
