@@ -95,7 +95,6 @@ export default class Viewer {
     if (!visit) return;
     this.remember(visit);
     this.visit = null;
-    this.stopPoll();
     visit.watch?.cancel();
     visit.drawSignal?.abort();
     visit.drawSignal = null;
@@ -162,6 +161,7 @@ export default class Viewer {
       if (!PDF.test(file) && !IMG.test(file)) visit.edit = SavedFile.acquire(file, visit, { on, allowMissing, prepareWrite });
       if (focus && visit.mode !== "edit") this.focus.focus();
       this.reload(cx);
+      this.polledAt = Date.now(); // the load just read it
       this.watch(visit);
       changed?.(cx);
     }, cx);
@@ -195,48 +195,45 @@ export default class Viewer {
     localStorage.setItem(SECTIONS, JSON.stringify(saved.slice(-200)));
   }
 
-  // A remote file or folder has no watch: check its stamps while it is shown, about every
-  // 4 s while the window is active and every 20 s while it isn't. Called from render, whose
-  // reads (window, focus, layout) render the view again when it is shown or the window wakes.
-  armPoll(cx) {
-    const host = this.host;
-    if (!host.remoteVisible || (!this.visit?.on && !host.remoteFolder?.()?.on)) return;
-    const win = window();
-    if (!win?.visible || !host.remoteVisible()) return;
-    const active = win.active;
-    // A check in flight re-arms when it ends, for the window and file as they are then:
-    // never two at once, even when stopPoll ran for a file switch during it.
-    if (this.polling || this.pollTimer?.active === active) return;
-    this.pollTimer?.task.cancel();
-    const last = this.polled?.active === active ? this.polled.at : -Infinity;
-    this.pollTimer = { active, task: cx.timer.after(Math.max(0, last + (active ? 3900 : 19900) - Date.now()), cx => {
-      this.pollTimer = null;
-      this.polling = true;
-      cx.spawn(async cx => {
-        await this.poll(cx);
-        this.polling = false;
-        this.armPoll(cx);
-      });
-    }) };
+  // A remote file or folder has no watch and no timer: its stamps are checked when the person
+  // comes back to it. Called from render, which Herdr runs while the view is shown and its
+  // reads (window, focus, layout, terminals) change, and never while it is hidden: the window
+  // coming back to the front checks at once, any other render at most every 30 s, and a
+  // click in the view (`clicked`) at most every 5 s.
+  noticeRemote(cx) {
+    const win = window(), was = this.looking;
+    this.looking = this.remoteShown() && win.active;
+    if (this.looking) this.checkRemote(cx, was ? 30000 : 2000);
   }
 
-  stopPoll() {
-    this.pollTimer?.task.cancel();
-    this.pollTimer = null;
-    this.polled = null;
+  remoteShown() {
+    const host = this.host;
+    return Boolean(host.remoteVisible && (this.visit?.on || host.remoteFolder?.()?.on) && window()?.visible && host.remoteVisible());
+  }
+
+  checkRemote(cx, gap) {
+    if (this.polling || Date.now() - (this.polledAt ?? 0) < gap) return;
+    this.polling = true;
+    this.polledAt = Date.now();
+    // render can't start host calls of its own: hand the check to a timer.
+    cx.timer.after(0, cx => cx.spawn(async cx => {
+      try { await this.poll(cx); } finally { this.polling = false; }
+    }));
+  }
+
+  clicked(cx) {
+    this.host.interacted?.();
+    if (this.remoteShown()) this.checkRemote(cx, 5000);
   }
 
   async poll(cx) {
     const visit = this.visit, folder = this.host.remoteFolder?.();
     const on = visit?.on ?? folder?.on;
-    if (!on || !window()?.visible || !this.host.remoteVisible()) return;
     const file = visit?.on && !PDF.test(visit.file) ? visit.file : null;
     const dir = folder?.on === on ? folder.dir : null;
-    if (!file && !dir) return;
-    this.polled = { at: Date.now(), active: window().active };
+    if (!on || (!file && !dir)) return;
     try {
       const now = await stamps([file, dir].filter(Boolean), on);
-      if (!window()?.visible || !this.host.remoteVisible()) return;
       if (file && this.visit === visit && visit.file === file && visit.stamp !== now[0]) {
         visit.stamp = now[0];
         this.reload(cx);
@@ -244,7 +241,7 @@ export default class Viewer {
       if (dir && folder.dir === dir && folder.on === on && this.host.remoteFolder?.() === folder)
         folder.revalidate(now.at(-1), cx);
     } catch {
-      // A disconnected machine isn't a file change; try again next poll.
+      // A disconnected machine isn't a file change; the next check tries again.
     }
   }
 
@@ -630,11 +627,11 @@ export default class Viewer {
       visit.layout.applyReveal();
       if (visit.layout.pendingReveal) this.followScroll(cx);
     }
-    this.armPoll(cx);
+    this.noticeRemote(cx);
     const surface = v_flex().id("viewer").size_full().min_h(0)
       .bg(t.background).text_color(t.foreground).text_size(13).track_focus(this.focus)
-      .on_mouse_down("left", () => this.host.interacted?.())
-      .on_mouse_down("right", () => this.host.interacted?.());
+      .on_mouse_down("left", (_e, cx) => this.clicked(cx))
+      .on_mouse_down("right", (_e, cx) => this.clicked(cx));
     return editorShortcuts(surface, cx => this.save(cx), cx => this.toggleMode(cx), cx => {
       if (visit?.mode === "preview" && visit.selection?.text) cx.write_to_clipboard(visit.selection.text);
     })

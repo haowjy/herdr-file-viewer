@@ -100,9 +100,11 @@ Solid arrows are imports. Dotted arrows are the wake path below.
   wrong view and dies with it.
 - **One watch per folder** serves every view (`watchChildren`), within a budget of 48 of
   Herdr's 64 watch slots; folders over budget are re-checked every 10 seconds instead.
-- **Remote files have no watch.** `Viewer.armPoll` checks size and mtime of the shown remote
-  file and folder in one `stamps` call, about every 4 seconds while the window is active and
-  20 while it isn't, only while the host says it is visible.
+- **Remote files have no watch and no timer.** `Viewer.noticeRemote`, called from render,
+  checks size and mtime of the shown remote file and folder in one `stamps` call when the
+  window comes back to the front, on a click in the view (at most every 5 s), and on any other
+  render at most every 30 s. A hidden view doesn't render, so it never checks; an idle window
+  doesn't render either, so nothing runs while the person is away.
 - **The picker** reads the focused terminal's printed paths, builds a project index only on the
   first search keystroke, and hands a chosen file to a Viewer under it through `openHere` in
   `doc-tab.js` (which posts to that Viewer's `Inbox`). Its index: [picker-index.md](state-machines/picker-index.md).

@@ -15,6 +15,6 @@ in the same commit as the code it draws.
 
 Two-way toggles and prompts have no page: Preview / Edit, the Notes sidebar fold, the
 hidden-files toggle, and the Save / Discard / Stay guard (which reads a saved file's `dirty`).
-Timers that run only while they have work (the remote stamp check, Preview's scroll follow,
-`PanelDoc`'s space watch while a file is dirty) are described in
+Timers that run only while they have work (Preview's scroll follow, `PanelDoc`'s space watch
+while a file is dirty) and the remote stamp check, which has no timer, are described in
 [CONTEXT.md](../CONTEXT.md#the-core-mod) and `viewer/RECIPE.md`.
