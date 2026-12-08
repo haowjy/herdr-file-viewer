@@ -3,7 +3,8 @@
 How a remote HTML page reaches the browser on the Mac (`viewer/mods/viewer/pages.js`). Each
 machine has at most one page server (`server.py`, started with `hc run --on`), and each port
 on a machine has at most one tunnel (`ssh -L` on the Mac). Both are Herdr terminals labelled
-`viewer.kind`, `viewer.machine`, `viewer.port` and, on a tunnel, `viewer.local`. The mod keeps
+`viewer.kind`, `viewer.machine`, `viewer.port` and, on a tunnel, `viewer.local` and `viewer.host`
+(the far end: `127.0.0.1` for the page server and links naming it, `localhost` for the rest). The mod keeps
 no state of its own: `served()` (`pages.js:43`) reads `terminals()` on every render, so every
 view, and a restarted Herdr, sees the same thing.
 

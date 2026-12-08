@@ -11,7 +11,7 @@
 // only requests addressed to localhost (no CORS headers either, so other sites can't read
 // it). It reaches this Mac through an ssh tunnel. Servers and tunnels are core terminals
 // labelled viewer.kind (server | tunnel), viewer.machine, viewer.port (the port on that machine) and,
-// on tunnels, viewer.local (the port on this Mac), so `terminals()` is the one record of what
+// on tunnels, viewer.local (the port on this Mac) and viewer.host (the far end), so `terminals()` is the one record of what
 // runs. A localhost link an agent printed gets a tunnel only. Nothing listens beyond 127.0.0.1.
 import { exec, hc, run, notify, spaces, terminals, readTextFile, appHome, window } from "herdr";
 import { PAGE, PDF, basename } from "./paths.js";
@@ -43,7 +43,8 @@ export function openDoc(path, on, place = "split", dir = false, { line, pane } =
 export function served() {
   return terminals().filter(t => t.state === "live" && t.labels?.["viewer.kind"]).map(t => ({
     kind: t.labels["viewer.kind"], address: t.address, on: t.labels["viewer.machine"],
-    port: Number(t.labels["viewer.port"]) || null, local: Number(t.labels["viewer.local"]) || null }));
+    port: Number(t.labels["viewer.port"]) || null, local: Number(t.labels["viewer.local"]) || null,
+    host: t.labels["viewer.host"] ?? "127.0.0.1" }));
 }
 /** That machine's page server; its `port` is null while it starts. */
 export const serverOn = on => served().find(s => s.kind === "server" && s.on === on) ?? null;
@@ -97,21 +98,24 @@ const pickPort = async want => {
 };
 const slug = s => String(s).toLowerCase().replace(/[^a-z0-9-]/g, "-");
 
-/** A tunnel to `port` on that machine, reused when one is up. Returns the port to open here. */
-async function tunnel(on, port) {
-  const up = served().find(t => t.kind === "tunnel" && t.on === on && t.port === port);
+/** A tunnel to `host:port` on that machine, reused when one is up. Returns the port to open here.
+ *  `host` is the one the link named (`localhost` or `127.0.0.1`): the remote sshd resolves
+ *  `localhost` and tries ::1 first, so a dev server on [::1] only is reached, while a link to
+ *  127.0.0.1 (and the page server, which binds it) never lands on another process holding ::1. */
+async function tunnel(on, port, host) {
+  const up = served().find(t => t.kind === "tunnel" && t.on === on && t.port === port && t.host === host);
   if (up) return up.local;
   const m = JSON.parse((await hc(["machine", "ls", "--json"])).stdout).machines.find(x => x.name === on);
   if (!m) throw new Error(`No machine ${on}`);
   const local = await pickPort(port);
   const addr = await start(["--name", `viewer-tun-${slug(on)}-${port}`.slice(0, 32), "--label", "viewer.kind=tunnel", "--label", `viewer.machine=${on}`,
-    "--label", `viewer.port=${port}`, "--label", `viewer.local=${local}`,
+    "--label", `viewer.port=${port}`, "--label", `viewer.local=${local}`, "--label", `viewer.host=${host}`,
     // ChannelTimeout global closes every channel after IDLE seconds without traffic on any; the
     // remote `cat` is the session whose close ends ssh (with -N it would stay up with no channels).
     // global needs OpenSSH 9.7; 9.6 reads it as a channel type no channel has, and an older ssh
     // skips the option (IgnoreUnknown): either way the tunnel runs until stopped.
     "--", "ssh", "-o", "IgnoreUnknown=ChannelTimeout", "-o", `ChannelTimeout=global=${IDLE}`,
-    "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `127.0.0.1:${local}:127.0.0.1:${port}`, m.target, "exec cat >/dev/null"]);
+    "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `127.0.0.1:${local}:${host}:${port}`, m.target, "exec cat >/dev/null"]);
   const ok = await exec("sh", ["-c", 'for i in $(seq 50); do nc -z 127.0.0.1 "$1" && exit 0; sleep 0.1; done; exit 1', "doc", String(local)]);
   if (ok.code !== 0) {
     const out = (await hc(["read", addr]).catch(() => ({ stdout: "" }))).stdout.trim();
@@ -138,7 +142,7 @@ export async function serve(on, cx) {
   const script = await readTextFile(`${appHome()}/mods/viewer/server.py`);
   const port = s?.port ?? await portOf(s?.address ?? await start(["--on", on, "--name", "viewer-pages", "--label", "viewer.kind=server",
     "--label", `viewer.machine=${on}`, "--", "python3", "-u", "-c", script, `~/${ROOTS}`, String(IDLE)]), cx);
-  return tunnel(on, port);
+  return tunnel(on, port, "127.0.0.1");
 }
 
 // On Linux, xdg-open runs the desktop app in the foreground (blocking exec() until it exits or
@@ -158,8 +162,9 @@ async function openInSystem(target) {
 
 export async function openUrl(url, on) {
   try {
-    const m = on && /^(https?:\/\/)(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::(\d+))?/i.exec(url);
-    if (m) url = url.replace(m[0], `${m[1]}localhost:${await tunnel(on, Number(m[2] || 80))}`);
+    const m = on && /^(https?:\/\/)(localhost|127\.0\.0\.1|0\.0\.0\.0)(?::(\d+))?/i.exec(url);
+    const host = m?.[2] === "127.0.0.1" ? "127.0.0.1" : "localhost";
+    if (m) url = url.replace(m[0], `${m[1]}localhost:${await tunnel(on, Number(m[3] || 80), host)}`);
     await openInSystem(url);
   } catch (e) { notify({ title: "Could not open", body: `${url}: ${e.message ?? e}`, level: "error" }); }
 }
@@ -190,7 +195,7 @@ export async function openPage(file, on, local = null) {
   try {
     const allow = await exec("sh", ["-c", ALLOW, "doc", file, ROOTS], { on });
     if (allow.code !== 0) throw new Error(allow.stderr.trim() || "couldn't allow its folder");
-    const port = local ?? await tunnel(on, server.port);
+    const port = local ?? await tunnel(on, server.port, "127.0.0.1");
     await openInSystem(`http://localhost:${port}${file.split("/").map(encodeURIComponent).join("/")}`);
   }
   catch (e) { notify({ title: "Could not open page", body: `${file}: ${e.message ?? e}`, level: "error" }); }
