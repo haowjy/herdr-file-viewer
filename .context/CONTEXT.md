@@ -99,7 +99,9 @@ Solid arrows are imports. Dotted arrows are the wake path below.
   cross-view work goes through an `Inbox`; a retained `cx` from another view redraws the
   wrong view and dies with it.
 - **One watch per folder** serves every view (`watchChildren`), within a budget of 48 of
-  Herdr's 64 watch slots; folders over budget are re-checked every 10 seconds instead.
+  Herdr's 64 watch slots; folders over budget are re-checked every 10 seconds instead. A folder
+  that doesn't exist yet (a space's Notes before its first note) is waited for with a watch on
+  the nearest folder above it that exists, never a whole home or `/`.
 - **Remote files have no watch and no timer.** `Viewer.noticeRemote`, called from render,
   checks size and mtime of the shown remote file and folder in one `stamps` call when the
   window comes back to the front, on a click in the view (at most every 5 s), and on any other

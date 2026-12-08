@@ -1,5 +1,6 @@
 // Paths on a machine: names, `~`, folder listings. `on` is a machine name from
 // `hc machine ls`, or null for this computer.
+import { exists } from "fs/promises";
 import { exec, home, watchFolder } from "herdr";
 
 export const DOC = /\.(md|mdx|markdown)$/i;
@@ -97,25 +98,44 @@ async function watchFrom(entry, cx) {
     const listing = () => entries ??= list(dir, null);
     for (const listener of listeners) listener(paths, listing);
   };
+  // One pending watch on `folder`; [] when it was rejected or cancelled.
+  const once = async folder => {
+    let watch;
+    try { watch = entry.watch = watchFolder(folder); }
+    catch { return []; /* Large trees can exceed the host's watch limit. */ }
+    pendingWatches.add(watch);
+    let settled = false;
+    try {
+      const changed = await watch.catch(() => []);
+      settled = true;
+      return changed;
+    } finally {
+      if (!settled) watch.cancel();
+      pendingWatches.delete(watch);
+      if (entry.watch === watch) entry.watch = null;
+    }
+  };
   let catchUp = false;
   while (live()) {
     let changed = [];
     if (pendingWatches.size < WATCH_BUDGET) {
-      let watch;
-      try { watch = entry.watch = watchFolder(dir); }
-      catch { /* Large trees can exceed the host's watch limit. */ }
-      if (watch) {
-        pendingWatches.add(watch);
-        let settled = false;
-        try {
-          if (catchUp) publish([dir]);
-          changed = await watch.catch(() => []);
-          settled = true;
-        } finally {
-          if (!settled) watch.cancel();
-          pendingWatches.delete(watch);
-          if (entry.watch === watch) entry.watch = null;
-        }
+      if (catchUp) publish([dir]);
+      changed = await once(dir);
+      // A folder that doesn't exist yet (a space's Notes before its first note) can't be
+      // watched; wait on the nearest folder above it that does instead of re-listing it
+      // every 10 seconds, unless that is a whole home or `/`.
+      const above = async () => {
+        let up = dirname(dir);
+        while (up !== "/" && !await exists(up)) up = dirname(up);
+        return up !== "/" && up !== home() ? up : null;
+      };
+      let up;
+      if (!changed.length && live() && !await exists(dir) && (up = await above())) {
+        do await once(up); while (live() && !await exists(dir) && (up = await above()));
+        if (!live()) return;
+        catchUp = false;
+        publish([dir]);
+        continue;
       }
     }
     if (!live()) return;
