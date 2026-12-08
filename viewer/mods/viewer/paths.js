@@ -120,7 +120,8 @@ async function watchFrom(entry, cx) {
   let real = null;
   const spelled = async changed => {
     if (changed.every(c => c === dir || c.startsWith(`${dir}/`))) return changed;
-    real ??= (await exec("realpath", [dir]).catch(() => null))?.stdout.trim() || dir;
+    real ??= (await exec("realpath", [dir]).catch(() => null))?.stdout.trim() || null;
+    if (!real) return changed;
     return changed.map(c => c === real ? dir : c.startsWith(`${real}/`) ? dir + c.slice(real.length) : c);
   };
   let catchUp = false;

@@ -91,8 +91,9 @@ async function createLocal(dir, requested) {
         throw new Error(`${name} is not a regular file`);
       return name;
     }
+    // Lost a race with another writer: an untitled name moves on, a requested one is checked again.
     try { await writeTextFile(path, "", null); return name; }
-    catch (e) { if (requested || !await exists(path)) throw e; }
+    catch (e) { if (!await exists(path)) throw e; }
   }
 }
 

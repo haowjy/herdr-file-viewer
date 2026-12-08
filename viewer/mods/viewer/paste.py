@@ -129,18 +129,20 @@ def transfer(directory, machine, name, source, *, mode, size, deadline):
     if not machine:
         return receive(directory, name, size, mode, source)
 
-    def send(argv, **kwargs):
-        return run(argv, deadline=deadline, machine=machine, **kwargs).decode().rstrip("\n")
+    def there(argv, **kwargs):
+        return run(argv, deadline=deadline, machine=machine, **kwargs)
+
+    def line(argv, **kwargs):
+        return there(argv, stdout=subprocess.PIPE, **kwargs).decode().rstrip("\n")
     remote = ["python3", "-c", RECEIVE, directory, name, str(size), mode]
     if size <= 8 * MIB:  # hc buffers at most 8 MiB of stdin
-        return send(remote, stdin=source, stdout=subprocess.PIPE)
-    stage = send(["mktemp", "-d", os.path.join(directory, ".viewer-paste-XXXXXX")],
-                 stdout=subprocess.PIPE)
+        return line(remote, stdin=source)
+    stage = line(["mktemp", "-d", os.path.join(directory, ".viewer-paste-XXXXXX")])
     path = os.path.join(stage, "bytes")
     try:
         while chunk := source.read(4 * MIB):
-            send(["sh", "-c", 'cat >> "$1"', "_", path], input=chunk)
-        return send([*remote, path], stdout=subprocess.PIPE)
+            there(["sh", "-c", 'cat >> "$1"', "_", path], input=chunk)
+        return line([*remote, path])
     finally:
         try:
             run(["sh", "-c", 'rm -f "$1/bytes"; rmdir "$1"', "_", stage], machine=machine,

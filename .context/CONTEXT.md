@@ -164,6 +164,6 @@ for its stdin, and the page server is a terminal started with `hc run`.
 | `appHome/data/notes/<space>-<id>/` | Mac | a local space's notes, their pasted images, `space.json` | `notes-storage.js`, `clipboard.js` |
 | `~/.config/herdr-app/data/notes/<space>-<id>/` | the remote | a remote space's notes, the same folder that machine's own Herdr uses | `notes-storage.js` |
 | `~/.cache/herdr-viewer/picker/index-v1-<key>` | the indexed machine | a NUL-separated path index; reused for 60 s, deleted after 10 min unused | `picker.py build` |
-| `~/.cache/herdr-viewer/py/<name>-<hash>.py` | the remote | the Python helpers a call runs there (`picker.py`, `notes.py`, `stamps.py`), so a call sends only its arguments; a newer build's copy replaces the older | `python.js` |
+| `~/.cache/herdr-viewer/py/<name>-<hash>.py` | the remote | the Python helpers a call runs there (`picker.py`, `notes.py`, `stamps.py`), so a call sends only its arguments; a newer build's copy replaces the older and clears temp copies a killed install left | `python.js` |
 | `~/.cache/herdr-viewer/roots` | the remote | folders the page server may hand out, emptied when it starts | `pages.js` (`ALLOW`), read by `server.py` per request |
 | `.viewer-paste-*` beside the destination | either | a paste in progress; cleared after an hour if abandoned | `paste.py` |

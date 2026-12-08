@@ -77,7 +77,7 @@ export default class Menu {
             note?.choose(it.note);
           } else {
             // run gets the task's cx: an open may wait on a tunnel before it reaches the browser.
-            cx.spawn(async cx => { await it.run(cx); closeOverlay(this.p.overlay); });
+            cx.spawn(async cx => { try { await it.run(cx); } finally { closeOverlay(this.p.overlay); } });
           }
         })
         .when(it.icon, el => el.child(svg(`mods/viewer/icons/${it.icon}.svg`).size(14).text_color(t.muted)))
