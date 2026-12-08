@@ -1,4 +1,4 @@
-"""The Cmd-O picker's index and searches: picker.py build|search|browse <args>.
+"""The Cmd-Shift-I picker's index and searches: picker.py build|search|browse <args>.
 
 The same argv-only helper runs here or on the terminal's machine (python.js). It stores the
 full index there; only a bounded page crosses exec's stdout limit into QuickJS.

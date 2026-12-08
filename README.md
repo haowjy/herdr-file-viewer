@@ -26,7 +26,7 @@ The agent reads each `RECIPE.md`, warns you that the viewer runs programs and re
 By hand:
 
 1. Copy the folders inside each piece's `mods/` into `~/.config/herdr-app/mods/`. Copy `viewer-addons/layouts/dock-main.json` into `~/.config/herdr-app/layouts/` if you want the addons.
-2. Merge the sections in `viewer/keys.json` into your `keys.json` without replacing your other binds. That file binds both Cmd-O and Ctrl-Shift-I; Herdr has no platform qualifier, so keep both. Do not bind Ctrl-O: it steals a ctrl-letter from the terminal, and Herdr already uses Ctrl-Shift-O for split-right. The viewer handles Save and Preview / Edit when it has focus. If updating, remove `"ctrl-o": "mod.open:viewer"` and the old `viewer.save` and `viewer.toggle` bindings from `mod:viewer`. For the addons, also merge `viewer-addons/keys.json` so Ctrl/Cmd-Shift-J toggles the floating Notes popout in `dock-main`.
+2. Merge the sections in `viewer/keys.json` into your `keys.json` without replacing your other binds. That file binds both Cmd-Shift-I and Ctrl-Shift-I; Herdr has no platform qualifier, so keep both. If updating, remove the old `"cmd-o": "mod.open:viewer"` bind. Do not bind Ctrl-O or Cmd-O: Ctrl-O steals a ctrl-letter from the terminal, and Herdr already uses Ctrl-Shift-O for split-right. The viewer handles Save and Preview / Edit when it has focus. If updating, remove `"ctrl-o": "mod.open:viewer"` and the old `viewer.save` and `viewer.toggle` bindings from `mod:viewer`. For the addons, also merge `viewer-addons/keys.json` so Ctrl/Cmd-Shift-J toggles the floating Notes popout in `dock-main`.
 3. Check the installed mods:
 
    ```sh
@@ -37,7 +37,7 @@ By hand:
 
 ## Use
 
-- Press Cmd-O (Ctrl-Shift-I off macOS) to open the picker. With no search it shows docs and localhost URLs from the focused terminal, newest first. Type to search those entries and Markdown/HTML docs from the focused terminal's repo, the space folders on that machine, and the folders in `viewer.index.roots` (below). Characters can be scattered (`bts` finds `button-styles.md`); `/` narrows by path segment (`v1/readme` finds `src/v1/js/shared/readme.md`). Exact paths rank above backup copies, and a match in the focused project wins ties against unrelated roots. Up to 100 results are shown; files with the same name are listed with their folders. Search and browse need `python3` on the machine with the files. `Indexing projects…` means the index is still loading; `Project search is partial` means a root could not be read or a limit was reached.
+- Press Cmd-Shift-I (Ctrl-Shift-I off macOS) to open the picker. With no search it shows docs and localhost URLs from the focused terminal, newest first. Type to search those entries and Markdown/HTML docs from the focused terminal's repo, the space folders on that machine, and the folders in `viewer.index.roots` (below). Characters can be scattered (`bts` finds `button-styles.md`); `/` narrows by path segment (`v1/readme` finds `src/v1/js/shared/readme.md`). Exact paths rank above backup copies, and a match in the focused project wins ties against unrelated roots. Up to 100 results are shown; files with the same name are listed with their folders. Search and browse need `python3` on the machine with the files. `Indexing projects…` means the index is still loading; `Project search is partial` means a root could not be read or a limit was reached.
 - **Choose what search covers:** add a `viewer` object to Herdr's `~/.config/herdr-app/settings.json`. `index.roots` lists folders to search besides the focused terminal's folder and the space folders; `*` picks every folder in a parent. `index.skip` lists paths or globs to leave out, each with everything under it; `*` also crosses folders. This indexes your notes and every repo under `~/code`, but not drafts folders or a private repo:
 
   ```json
@@ -77,7 +77,7 @@ By hand:
 ## Privacy notes
 
 - Mermaid diagrams use a local `mmdc` when available. Otherwise the mod asks before sending a diagram's source to mermaid.ink; "Show source" keeps it local.
-- HTML pages on another machine are served by a localhost-only Python server and reached over an ssh tunnel. It serves only web file types under folders you opened a page from. The server stops after an hour without requests, and each tunnel (also those Cmd-O opens for a localhost URL) after an hour without traffic; opening the page or URL again starts them anew.
+- HTML pages on another machine are served by a localhost-only Python server and reached over an ssh tunnel. It serves only web file types under folders you opened a page from. The server stops after an hour without requests, and each tunnel (also those Cmd-Shift-I opens for a localhost URL) after an hour without traffic; opening the page or URL again starts them anew.
 
 ## License
 

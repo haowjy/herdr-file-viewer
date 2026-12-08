@@ -2,7 +2,7 @@
 
 Read files inside Herdr: rendered Markdown with inline images, Mermaid diagrams, CSV tables, PDFs in your system viewer, HTML pages in your browser, and other text as read-only highlighted code.
 
-Press **Cmd-O** (Ctrl-Shift-I off macOS) to open a picker for the docs and localhost URLs your agent just printed, or open any file as a split or a tab:
+Press **Cmd-Shift-I** (Ctrl-Shift-I off macOS) to open a picker for the docs and localhost URLs your agent just printed, or open any file as a split or a tab:
 
 ```sh
 herdr-app do tab.new --mod viewer --props '{"file":"/abs/path/README.md"}'

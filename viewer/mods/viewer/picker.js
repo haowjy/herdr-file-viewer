@@ -13,7 +13,7 @@ import { bindShortcuts, inputClipboard } from "./shortcuts.js";
 const PATH = /(?:~|\.{0,2})?\/?[\w@.+~-]+(?:\/[\w@.+-]+)*\.(?:md|mdx|markdown|html?)(?![\w/])/gi;
 const URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?![:\w<])[^\s)"'<>\]]*/gi; // not "localhost:<port>"
 const SCROLLBACK_ROWS = 3000;
-// Folders Cmd-O indexes besides the focused terminal's folder and the space folders on that
+// Folders Cmd-Shift-I indexes besides the focused terminal's folder and the space folders on that
 // machine, unless settings.json sets viewer.index.roots.
 const DEFAULT_ROOTS = ["~/.meridian/git/*"];
 
