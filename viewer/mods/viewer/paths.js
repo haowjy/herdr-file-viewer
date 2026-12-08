@@ -115,12 +115,20 @@ async function watchFrom(entry, cx) {
       if (entry.watch === watch) entry.watch = null;
     }
   };
+  // The watch reports resolved paths (macOS: /tmp/x.md as /private/tmp/x.md); listeners compare
+  // against `dir` as the view spells it. Resolve it once, only when a batch shows they differ.
+  let real = null;
+  const spelled = async changed => {
+    if (changed.every(c => c === dir || c.startsWith(`${dir}/`))) return changed;
+    real ??= (await exec("realpath", [dir]).catch(() => null))?.stdout.trim() || dir;
+    return changed.map(c => c === real ? dir : c.startsWith(`${real}/`) ? dir + c.slice(real.length) : c);
+  };
   let catchUp = false;
   while (live()) {
     if (catchUp) publish([dir]);
     let changed = [];
     if (pendingWatches.size < WATCH_BUDGET) {
-      changed = await once(dir);
+      changed = await spelled(await once(dir));
       // A folder that doesn't exist yet (a space's Notes before its first note) can't be
       // watched; wait on its parent or grandparent until it appears. A farther ancestor
       // (macOS watches recursively, so a big tree wakes this on every change), a home or
