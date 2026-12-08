@@ -110,8 +110,10 @@ async function tunnel(on, port) {
     // remote `cat` is the session whose close ends ssh (with -N it would stay up with no channels).
     // global needs OpenSSH 9.7; 9.6 reads it as a channel type no channel has, and an older ssh
     // skips the option (IgnoreUnknown): either way the tunnel runs until stopped.
+    // The far end is `localhost`, not 127.0.0.1: the remote sshd tries every address it resolves
+    // to, so a dev server listening only on [::1] (node's default on some hosts) is reached too.
     "--", "ssh", "-o", "IgnoreUnknown=ChannelTimeout", "-o", `ChannelTimeout=global=${IDLE}`,
-    "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `127.0.0.1:${local}:127.0.0.1:${port}`, m.target, "exec cat >/dev/null"]);
+    "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `127.0.0.1:${local}:localhost:${port}`, m.target, "exec cat >/dev/null"]);
   const ok = await exec("sh", ["-c", 'for i in $(seq 50); do nc -z 127.0.0.1 "$1" && exit 0; sleep 0.1; done; exit 1', "doc", String(local)]);
   if (ok.code !== 0) {
     const out = (await hc(["read", addr]).catch(() => ({ stdout: "" }))).stdout.trim();
