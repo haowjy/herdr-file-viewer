@@ -70,7 +70,8 @@ async function start(args) {
 // process holding that port there would get the page instead of the tunnel. Any bind error
 // but a missing ::1 counts as taken: Linux refuses ports below 1024 with EACCES, and ssh
 // would then fail to listen. The probe sockets don't set SO_REUSEADDR: with it, macOS lets
-// the bind past a listener on 0.0.0.0 or [::].
+// the bind past a listener on 0.0.0.0 or [::]. Twenty tries, so a bind that always fails (a
+// sandbox refusing ::1) ends in an error instead of a loop.
 const PICK_PORT = `import errno, socket, sys
 def free(port):
     for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
@@ -87,12 +88,16 @@ def free(port):
             s.close()
     return True
 port = int(sys.argv[1])
-while not free(port):
+for _ in range(20):
+    if free(port):
+        print(port)
+        break
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
     port = s.getsockname()[1]
     s.close()
-print(port)`;
+else:
+    sys.exit("No free local port: binding 127.0.0.1 and ::1 kept failing")`;
 const pickPort = async want => {
   const r = await exec("python3", ["-c", PICK_PORT, String(want)]);
   if (r.code !== 0 || !/^\d+$/.test(r.stdout.trim())) throw new Error(r.stderr.trim() || "No free local port");
@@ -132,11 +137,17 @@ async function tunnel(on, port, host) {
   throw new Error(out ? `The tunnel to ${on} didn't open: ${out}` : `The tunnel to ${on} didn't open`);
 }
 
-// The port a server printed when it started, labelled so `terminals()` carries it. As with a
-// tunnel, a line printed before the wait started is found by the read after its timeout.
-async function portOf(address) {
-  await hc(["wait", address, "--output", "port ", "--timeout", "8", "--json"]).catch(() => null);
-  const port = Number(/port (\d+)/.exec((await hc(["read", address]).catch(() => ({ stdout: "" }))).stdout)?.[1]);
+// The port a server printed when it started, labelled so `terminals()` carries it. hc wait
+// sees only output printed after it starts and doesn't return the line, so a fresh server is
+// waited on, then read (a line printed before the wait is still found by the read after its
+// timeout); a server another call already started has usually printed it: read that first.
+async function portOf(address, joined) {
+  const read = async () => Number(/port (\d+)/.exec((await hc(["read", address]).catch(() => ({ stdout: "" }))).stdout)?.[1]);
+  let port = joined ? await read() : 0;
+  if (!port) {
+    await hc(["wait", address, "--output", "port ", "--timeout", "8", "--json"]).catch(() => null);
+    port = await read();
+  }
   if (port) { await hc(["label", address, `viewer.port=${port}`]); return port; }
   await hc(["kill", address]).catch(() => {});
   throw new Error("The page server didn't start (python3 3.7+ needed)");
@@ -145,9 +156,12 @@ async function portOf(address) {
 /** Start a machine's page server (the person asked), or join the one starting, and its tunnel. */
 export async function serve(on) {
   const s = serverOn(on);
-  const script = await readTextFile(`${appHome()}/mods/viewer/server.py`);
-  const port = s?.port ?? await portOf(s?.address ?? await start(["--on", on, "--name", "viewer-pages", "--label", "viewer.kind=server",
-    "--label", `viewer.machine=${on}`, "--", "python3", "-u", "-c", script, `~/${ROOTS}`, String(IDLE)]));
+  let port = s?.port ?? (s && await portOf(s.address, true));
+  if (!port) {
+    const script = await readTextFile(`${appHome()}/mods/viewer/server.py`);
+    port = await portOf(await start(["--on", on, "--name", "viewer-pages", "--label", "viewer.kind=server",
+      "--label", `viewer.machine=${on}`, "--", "python3", "-u", "-c", script, `~/${ROOTS}`, String(IDLE)]), false);
+  }
   return tunnel(on, port, "127.0.0.1");
 }
 
