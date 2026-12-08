@@ -92,8 +92,11 @@ function sameMarks(a, b) {
   return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(path => a[path] === b[path]);
 }
 
-async function directory(path, on, selected = "") {
-  const windowsDirectory = async () => {
+// Each folder's entries ({name, dir}), listed in one process for all of them: a remote
+// refresh with folders open is one round trip. `folders`: [{path, selected}], where
+// selected names an entry kept even past the 500-entry cut.
+async function directories(folders, on) {
+  const windowsDirectory = async path => {
     // Windows PowerShell otherwise uses the console code page; exec decodes UTF-8.
     // Links keep directory attributes even when dangling; check their target.
     // Other reparse points (OneDrive's folders) have no LinkType and are folders.
@@ -103,17 +106,26 @@ async function directory(path, on, selected = "") {
     const result = JSON.parse(r.stdout || "[]");
     return Array.isArray(result) ? result : [result];
   };
-  if (!on && window()?.platform === "windows" && !settings()?.wsl) return windowsDirectory();
-  const script = 'n=0; if [ -n "$2" ] && [ -f "$1/$2" ]; then printf "f\\0%s\\0" "$2"; n=1; fi; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; if [ "$name" = .git ] || [ "$name" = "$2" ]; then continue; fi; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
+  const windows = async () => { const out = []; for (const { path } of folders) out.push(await windowsDirectory(path)); return out; };
+  if (!on && window()?.platform === "windows" && !settings()?.wsl) return windows();
+  // Per folder: kind/name pairs, then "e" and whether it was a folder.
+  const script = 'while [ "$#" -gt 1 ]; do d=$1; s=$2; shift 2; n=0; if [ -n "$s" ] && [ -f "$d/$s" ]; then printf "f\\0%s\\0" "$s"; n=1; fi; for p in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; if [ "$name" = .git ] || [ "$name" = "$s" ]; then continue; fi; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; if [ -d "$d" ]; then printf "e\\0ok\\0"; else printf "e\\0no\\0"; fi; done';
   let r;
-  try { r = await exec("sh", ["-c", script, "files", path, selected], { on }); }
+  try { r = await exec("sh", ["-c", script, "files", ...folders.flatMap(({ path, selected }) => [path, selected ?? ""])], { on }); }
   catch (e) {
-    if (on && String(e).includes("cannot start sh: program not found")) return windowsDirectory();
+    if (on && String(e).includes("cannot start sh: program not found")) return windows();
     throw e;
   }
   if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
   const fields = r.stdout.split("\0"), out = [];
-  for (let i = 0; i + 1 < fields.length; i += 2) out.push({ name: fields[i + 1], dir: fields[i] === "d" });
+  let entries = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    if (fields[i] !== "e") { entries.push({ name: fields[i + 1], dir: fields[i] === "d" }); continue; }
+    if (fields[i + 1] !== "ok") throw new Error(r.stderr || "Cannot list this folder");
+    out.push(entries);
+    entries = [];
+  }
+  if (out.length !== folders.length) throw new Error("Cannot list this folder");
   return out;
 }
 
@@ -125,31 +137,56 @@ export default class Files extends View {
     this.docked = props()?.bare === true;
     this.lastClick = null;
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
-    cx.timer.every(500, cx => this.refreshIfDue(cx));
   }
 
-  refreshIfDue(cx) {
-    const visible = this.visible(), active = window()?.active !== false;
+  // No timer: Herdr renders this copy when what it reads changes (focus, layout, the window)
+  // and never while it is hidden, so render notices the panel shown again, the window back,
+  // or the person moving to another pane; a local folder's watch reports changes between.
+  // A remote folder has no watch and refreshes on those, at most once per pollAt.
+  notice() {
+    const active = window()?.active !== false, f = focused(), pane = f?.pane ?? f?.terminal ?? null;
+    const was = this.seen ?? {};
+    this.seen = { active, pane };
     const context = this.context;
-    if (!visible) {
-      if (this.showing && context) {
-        const watch = context.watch;
-        context.watch = null;
-        watch?.pending?.cancel();
-        context.pollAt = 0;
-      }
-      this.showing = false;
+    if (!this.visible()) return false;
+    if (!this.showing || key() !== context?.key) return true;
+    if (!active) return false;
+    if (!was.active) {
+      if (context.dirtyAt || !context.watch) context.catchUp = true;
+      return Boolean(context.catchUp);
+    }
+    return pane !== was.pane && !context.watch && Date.now() >= context.pollAt;
+  }
+
+  wake(cx) {
+    const context = this.context;
+    if (!this.visible()) return this.hide();
+    const where = location();
+    if (!this.showing || JSON.stringify(where) !== context?.key) {
+      if (this.showing === false && context) context.catchUp = true;
+      this.showing = true;
+      return this.refresh(cx, where);
+    }
+    if (window()?.active === false) {
+      if (context.dirtyAt) context.catchUp = true;
       return;
     }
-    this.showing = true;
-    const refocused = active && this.windowActive === false;
-    this.windowActive = active;
-    const where = location();
-    if (JSON.stringify(where) !== context?.key) return this.refresh(cx, where);
-    if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
-    if (!active || this.loading) return;
+    if (this.loading) return; // its end wakes again
     const now = Date.now();
-    if (((context.catchUp || context.dirtyAt) && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx, where);
+    if (context.catchUp || context.dirtyAt) {
+      if (now >= context.watchAt) return this.refresh(cx, where);
+      this.due ??= cx.timer.after(context.watchAt - now, cx => { this.due = null; this.wake(cx); });
+      return;
+    }
+    if (!context.watch && now >= context.pollAt) this.refresh(cx, where);
+  }
+
+  // Hidden: stop the watch; showing it again relists.
+  hide() {
+    const watch = this.context?.watch;
+    if (this.context) this.context.watch = null;
+    watch?.pending?.cancel();
+    if (this.showing) this.showing = false;
   }
 
   visible() {
@@ -166,9 +203,9 @@ export default class Files extends View {
         while (this.context === context && context.watch === watch) {
           watch.pending = watchFolder(root);
           const paths = await watch.pending;
-          if (paths.length && context.watch === watch && this.current(context)) {
+          if (paths.length && context.watch === watch && this.context === context) {
             context.dirtyAt = Date.now() + 1;
-            this.refreshIfDue(cx);
+            this.wake(cx);
           }
         }
       } catch {
@@ -181,23 +218,28 @@ export default class Files extends View {
     return !!context && this.context === context && this.visible() && key() === context.key;
   }
 
-  async loadFolder(path, context, limit) {
+  // List these folders (paths under the root, "" for the root) in one call and keep what changed.
+  async loadFolders(paths, context, limit) {
     const { on, cwd: root } = context;
     const selected = this.selected ?? "";
     const cut = selected.lastIndexOf("/");
-    const pick = (cut < 0 ? "" : selected.slice(0, cut)) === path ? selected.slice(cut + 1) : "";
-    const entries = await directory(path ? under(root, path) : root, on, pick);
-    if (!this.current(context) || (path && !this.folders.has(path))) return;
-    const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
-    const sorted = entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used)))
-      .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
-    const old = this.entries.get(path);
-    if (!old || old.length !== sorted.length || sorted.some((entry, i) => entry.name !== old[i].name || entry.dir !== old[i].dir)) {
-      this.entries.set(path, sorted);
-      this.tree = null;
-      limit.changed = true;
-    }
-    if (entries.length > PER_FOLDER || used + entries.length > TOTAL) limit.value = true;
+    const pick = path => (cut < 0 ? "" : selected.slice(0, cut)) === path ? selected.slice(cut + 1) : "";
+    const listed = await directories(paths.map(path => ({ path: path ? under(root, path) : root, selected: pick(path) })), on);
+    if (!this.current(context)) return;
+    paths.forEach((path, i) => {
+      if (path && !this.folders.has(path)) return;
+      const entries = listed[i];
+      const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
+      const sorted = entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used)))
+        .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
+      const old = this.entries.get(path);
+      if (!old || old.length !== sorted.length || sorted.some((entry, i) => entry.name !== old[i].name || entry.dir !== old[i].dir)) {
+        this.entries.set(path, sorted);
+        this.tree = null;
+        limit.changed = true;
+      }
+      if (entries.length > PER_FOLDER || used + entries.length > TOTAL) limit.value = true;
+    });
   }
 
   refresh(cx, where = location()) {
@@ -244,10 +286,7 @@ export default class Files extends View {
       try {
         this.watch(cwd, context, cx);
         const dirtyAtListing = context.dirtyAt;
-        for (const path of ["", ...this.folders]) {
-          if (!this.current(context)) return;
-          await this.loadFolder(path, context, limit);
-        }
+        await this.loadFolders(["", ...this.folders], context, limit);
         if (!this.current(context)) return;
         const root = await repoRoot(context);
         if (!this.current(context)) return;
@@ -280,6 +319,7 @@ export default class Files extends View {
         if (this.context === context) {
           this.loading = false;
           if (this.current(context) && (initial || limit.changed || marksChanged || this.error !== error || this.limited !== limited)) cx.notify();
+          if (this.current(context) && (context.dirtyAt || context.catchUp)) this.wake(cx);
         }
       }
     });
@@ -300,7 +340,7 @@ export default class Files extends View {
         cx.spawn(async cx => {
           const limit = { value: this.limited };
           try {
-            await this.loadFolder(path, context, limit);
+            await this.loadFolders([path], context, limit);
             if (this.current(context)) this.limited = limit.value;
           }
           catch (e) { if (this.current(context)) this.error = String(e); }
@@ -331,6 +371,7 @@ export default class Files extends View {
         this.reveal = true;
         context.catchUp = true;
         context.watchAt = 0;
+        this.wake(cx);
         cx.notify();
       });
       return;
@@ -355,6 +396,8 @@ export default class Files extends View {
     if (!this.current(this.context)) return;
     globalThis[Symbol.for(OPEN_PANEL)] = { path: under(this.root, path), on: this.on ?? null, space: this.context.space };
     run("layout.select", { stack: "panel-body", child: "files-doc" });
+    // This hides the list, and a hidden copy isn't rendered: coming back relists it.
+    this.hide();
   }
 
   flatRows() {
@@ -399,6 +442,10 @@ export default class Files extends View {
   }
 
   render(cx) {
+    if (this.notice() && !this.queued) {
+      this.queued = true; // cx.notify() throws inside render
+      cx.timer.after(0, cx => { this.queued = false; this.wake(cx); });
+    }
     const rows = this.flatRows(), id = "files-tree", context = this.context;
     if (this.reveal) {
       const i = rows.findIndex(row => row.path === this.selected);
