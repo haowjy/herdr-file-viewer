@@ -13,9 +13,10 @@
 // labelled viewer.kind (server | tunnel), viewer.machine, viewer.port (the port on that machine) and,
 // on tunnels, viewer.local (the port on this Mac) and viewer.host (the far end), so `terminals()` is the one record of what
 // runs. A localhost link an agent printed gets a tunnel only. Nothing listens beyond 127.0.0.1.
-import { exec, hc, run, notify, spaces, terminals, readTextFile, appHome, window } from "herdr";
+import { exec, hc, run, notify, spaces, terminals, window } from "herdr";
 import { PAGE, PDF, basename } from "./paths.js";
 import { cacheFor } from "./image.js";
+import { python, pythonSource } from "./python.js";
 
 const ROOTS = ".cache/herdr-viewer/roots"; // under that machine's home: the folders the server may hand out
 const IDLE = 3600; // seconds without traffic before a page server or tunnel stops itself
@@ -65,38 +66,14 @@ async function start(args) {
   if (r.code !== 0) throw new Error((r.stdout + r.stderr).trim() || "hc run failed");
   return JSON.parse(r.stdout).address;
 }
-// The local port for a tunnel: `want` if it's free, else any. Free means on 127.0.0.1, where the
-// tunnel listens, and on ::1, because a browser opening `localhost` tries ::1 first and a
-// process holding that port there would get the page instead of the tunnel. The probe sockets
-// don't set SO_REUSEADDR: with it, macOS lets the bind past a listener on 0.0.0.0 or [::].
-const PICK_PORT = `import errno, socket, sys
-def free(port):
-    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
-        try:
-            s = socket.socket(family)
-        except OSError:
-            continue
-        try:
-            s.bind((host, port))
-        except OSError as e:
-            if e.errno == errno.EADDRINUSE:
-                return False
-        finally:
-            s.close()
-    return True
-port = int(sys.argv[1])
-while not free(port):
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-print(port)`;
+// The local port for a tunnel: see port.py.
 const pickPort = async want => {
-  const r = await exec("python3", ["-c", PICK_PORT, String(want)]);
+  const r = await python("port.py", [String(want)]);
   if (r.code !== 0 || !/^\d+$/.test(r.stdout.trim())) throw new Error(r.stderr.trim() || "No free local port");
   return Number(r.stdout.trim());
 };
 const slug = s => String(s).toLowerCase().replace(/[^a-z0-9-]/g, "-");
+const READY = "viewer-tunnel-ready";
 
 /** A tunnel to `host:port` on that machine, reused when one is up. Returns the port to open here.
  *  `host` is the one the link named (`localhost` or `127.0.0.1`): the remote sshd resolves
@@ -114,37 +91,50 @@ async function tunnel(on, port, host) {
     // remote `cat` is the session whose close ends ssh (with -N it would stay up with no channels).
     // global needs OpenSSH 9.7; 9.6 reads it as a channel type no channel has, and an older ssh
     // skips the option (IgnoreUnknown): either way the tunnel runs until stopped.
+    // ssh listens on the local port before it opens the session, so the remote command's
+    // READY line means the tunnel answers; ExitOnForwardFailure ends ssh when it can't listen.
     "--", "ssh", "-o", "IgnoreUnknown=ChannelTimeout", "-o", `ChannelTimeout=global=${IDLE}`,
-    "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `127.0.0.1:${local}:${host}:${port}`, m.target, "exec cat >/dev/null"]);
-  const ok = await exec("sh", ["-c", 'for i in $(seq 50); do nc -z 127.0.0.1 "$1" && exit 0; sleep 0.1; done; exit 1', "doc", String(local)]);
-  if (ok.code !== 0) {
-    const out = (await hc(["read", addr]).catch(() => ({ stdout: "" }))).stdout.trim();
-    await hc(["kill", addr]).catch(() => {});
-    throw new Error(out ? `The tunnel to ${on} didn't open: ${out}` : `The tunnel to ${on} didn't open`);
-  }
-  return local;
+    "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `127.0.0.1:${local}:${host}:${port}`, m.target,
+    `echo ${READY}; exec cat >/dev/null`]);
+  // hc wait sees only output printed after it starts. ssh's handshake outlasts the wait's start,
+  // but if the line came first the wait times out, and the read below still finds it.
+  const waited = await hc(["wait", addr, "--output", READY, "--timeout", "8", "--json"]).catch(() => null);
+  if (waited?.code === 0 && JSON.parse(waited.stdout).reason === "output") return local;
+  const out = (await hc(["read", addr]).catch(() => ({ stdout: "" }))).stdout.trim();
+  if (out.includes(READY)) return local;
+  await hc(["kill", addr]).catch(() => {});
+  throw new Error(out ? `The tunnel to ${on} didn't open: ${out}` : `The tunnel to ${on} didn't open`);
 }
 
-// The port a server printed when it started, labelled so `terminals()` carries it.
-async function portOf(address, cx) {
-  for (let i = 0; i < 30; i++) {
-    const port = Number(/port (\d+)/.exec((await hc(["read", address])).stdout)?.[1]);
-    if (port) { await hc(["label", address, `viewer.port=${port}`]); return port; }
-    await cx.sleep(100);
+// The port a server printed when it started, labelled so `terminals()` carries it. hc wait
+// sees only output printed after it starts and doesn't return the line, so a fresh server is
+// waited on, then read (a line printed before the wait is still found by the read after its
+// timeout); a server another call already started has usually printed it: read that first.
+async function portOf(address, joined) {
+  const read = async () => Number(/port (\d+)/.exec((await hc(["read", address]).catch(() => ({ stdout: "" }))).stdout)?.[1]);
+  let port = joined ? await read() : 0;
+  if (!port) {
+    await hc(["wait", address, "--output", "port ", "--timeout", "8", "--json"]).catch(() => null);
+    port = await read();
   }
-  await hc(["kill", address]);
+  if (port) { await hc(["label", address, `viewer.port=${port}`]); return port; }
+  await hc(["kill", address]).catch(() => {});
   throw new Error("The page server didn't start (python3 3.7+ needed)");
 }
 
 /** Start a machine's page server (the person asked), or join the one starting, and its tunnel. */
-export async function serve(on, cx) {
+export async function serve(on) {
   const s = serverOn(on);
-  const script = await readTextFile(`${appHome()}/mods/viewer/server.py`);
-  const port = s?.port ?? await portOf(s?.address ?? await start(["--on", on, "--name", "viewer-pages", "--label", "viewer.kind=server",
-    "--label", `viewer.machine=${on}`, "--", "python3", "-u", "-c", script, `~/${ROOTS}`, String(IDLE)]), cx);
+  let port = s?.port ?? (s && await portOf(s.address, true));
+  if (!port) {
+    const script = (await pythonSource("server.py")).text;
+    port = await portOf(await start(["--on", on, "--name", "viewer-pages", "--label", "viewer.kind=server",
+      "--label", `viewer.machine=${on}`, "--", "python3", "-u", "-c", script, `~/${ROOTS}`, String(IDLE)]), false);
+  }
   return tunnel(on, port, "127.0.0.1");
 }
 
+// Local files and mailto: links go to the system opener; http(s) goes through cx.open_url.
 // On Linux, xdg-open runs the desktop app in the foreground (blocking exec() until it exits or
 // times out), and /usr/bin/open may be openvt rather than xdg-open. Detach xdg-open with stdio
 // closed so exec() returns immediately after verifying the opener exists.
@@ -160,12 +150,15 @@ async function openInSystem(target) {
   if (r.code !== 0) throw new Error(r.stderr.trim() || "No system opener here");
 }
 
-export async function openUrl(url, on) {
+/** An http(s) or mailto: URL; a localhost one on another machine goes through a tunnel.
+ *  cx: an AsyncContext (the tunnel is awaited before the browser opens). */
+export async function openUrl(url, on, cx) {
   try {
+    if (!/^https?:/i.test(url)) return await openInSystem(url);
     const m = on && /^(https?:\/\/)(localhost|127\.0\.0\.1|0\.0\.0\.0)(?::(\d+))?/i.exec(url);
     const host = m?.[2] === "127.0.0.1" ? "127.0.0.1" : "localhost";
     if (m) url = url.replace(m[0], `${m[1]}localhost:${await tunnel(on, Number(m[3] || 80), host)}`);
-    await openInSystem(url);
+    cx.open_url(url);
   } catch (e) { notify({ title: "Could not open", body: `${url}: ${e.message ?? e}`, level: "error" }); }
 }
 
@@ -183,8 +176,8 @@ export async function openExternal(file, on) {
 }
 
 /** A page in the browser: from disk on this computer; through the machine's page server elsewhere.
- *  False when that machine isn't serving pages: the caller asks the person. */
-export async function openPage(file, on, local = null) {
+ *  False when that machine isn't serving pages: the caller asks the person. cx: an AsyncContext. */
+export async function openPage(file, on, cx, local = null) {
   if (!on) {
     try { await openInSystem(file); }
     catch (e) { notify({ title: "Could not open page", body: `${file}: ${e.message ?? e}`, level: "error" }); }
@@ -196,7 +189,7 @@ export async function openPage(file, on, local = null) {
     const allow = await exec("sh", ["-c", ALLOW, "doc", file, ROOTS], { on });
     if (allow.code !== 0) throw new Error(allow.stderr.trim() || "couldn't allow its folder");
     const port = local ?? await tunnel(on, server.port, "127.0.0.1");
-    await openInSystem(`http://localhost:${port}${file.split("/").map(encodeURIComponent).join("/")}`);
+    cx.open_url(`http://localhost:${port}${file.split("/").map(encodeURIComponent).join("/")}`);
   }
   catch (e) { notify({ title: "Could not open page", body: `${file}: ${e.message ?? e}`, level: "error" }); }
   return true;
@@ -204,8 +197,8 @@ export async function openPage(file, on, local = null) {
 
 /** Open whatever a path or URL is: a doc in Herdr, a page or URL in the browser. A remote page
  *  on a machine that isn't serving pages opens as a doc tab, which offers to start it. */
-export async function openAny(target, on, place) {
-  if (/^https?:/i.test(target)) await openUrl(target, on);
+export async function openAny(target, on, cx, place) {
+  if (/^https?:/i.test(target)) await openUrl(target, on, cx);
   else if (PDF.test(target)) await openExternal(target, on);
-  else if (!PAGE.test(target) || !await openPage(target, on)) openDoc(target, on, place);
+  else if (!PAGE.test(target) || !await openPage(target, on, cx)) openDoc(target, on, place);
 }

@@ -13,7 +13,10 @@ import { bindShortcuts, inputClipboard } from "./shortcuts.js";
 import Viewer from "./viewer.js";
 
 const HEADER = 32;
-const NOTES_POPOUT = "viewer.notes-popout";
+// The open Notes window's overlay id, for viewer-tabs' toggle. Every mod runs in one VM, so a
+// global reaches it without writing shared.json and redrawing every mod; a restart clears it
+// along with the window.
+const NOTES_POPOUT = Symbol.for("viewer.notes-popout");
 const NOTES_LAST = "viewer.notes-last";
 const EXPANDED_SIZE = "notes.expanded-size";
 
@@ -153,7 +156,8 @@ class NotesList {
     state.search?.timer?.cancel();
     const query = this.query().toLowerCase();
     const search = state.search = { query, pending: Boolean(query) };
-    if (query) search.timer = cx.timer.after(75, async cx => {
+    // Body search reads every note on that machine: once typing pauses, not per keystroke.
+    if (query) search.timer = cx.timer.after(300, async cx => {
       const current = () => this.state === state && this.listActive() && state.search === search;
       if (!current()) return;
       try {
@@ -448,7 +452,7 @@ export class NotesWindow extends NotesList {
     this.key = "viewer-notes";
     this.frame = popoutSize(this.key);
     this.initial = { file: p.file ?? null, mode: p.mode ?? null, list: Boolean(p.list) };
-    if (!checking()) setShared(NOTES_POPOUT, this.overlay);
+    globalThis[NOTES_POPOUT] = this.overlay;
     this.initList(cx);
     this.doc = new Viewer();
     const notes = this;
@@ -459,7 +463,7 @@ export class NotesWindow extends NotesList {
       get autosave() { return !notes.state?.on; },
       popout: true,
       inbox: this.inbox,
-      // Polls the open note when it lives on another machine.
+      // Checks the open note on another machine when the person comes back to it.
       remoteVisible: () => this.isCurrent(),
       link: path => openDoc(path, this.state?.on ?? null, "tab"),
       current: () => this.isCurrent(),
@@ -467,7 +471,7 @@ export class NotesWindow extends NotesList {
   }
 
   close() {
-    if (shared(NOTES_POPOUT) === this.overlay) setShared(NOTES_POPOUT, null);
+    if (globalThis[NOTES_POPOUT] === this.overlay) delete globalThis[NOTES_POPOUT];
     this.closeList();
     // Flush pending autosave edits on every close path (Ctrl-Shift-J, replace, Expand/Shrink, Esc, layout switch).
     return this.doc.leave();

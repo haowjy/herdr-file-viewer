@@ -17,9 +17,10 @@ each one is a contract both sides must change together:
 |---|---|---|
 | Layout blocks `{mod: "viewer", props: {panel: true}}` (`files-doc`) and `{notes: true}` (`notes`) | `dock-main.json` → `PanelDoc`, `Notes` | a block id changes: `PanelDoc`, `Notes` and `viewer-tabs` look up `panel`, `panel-body`, `files-doc` and `notes` by id |
 | VM mailbox `globalThis[Symbol.for("viewer.open-panel")] = {path, on, space}` | `viewer-files` click → `PanelDoc.render` | the key or shape changes on one side. Every mod runs in one VM, so the global is shared; `PanelDoc` takes it once and deletes it, and a restart can't replay it |
+| VM global `globalThis[Symbol.for("viewer.notes-popout")]` = the Notes window's overlay id | `NotesWindow` (`notes.js`) → `viewer-tabs`' `notes` command, which closes it or opens one | the key changes on one side. The window sets it on open and deletes it on close; a restart clears it with the window |
 | `openOverlay({mod: "viewer", props})` | `viewer-files` (`menu`, `open`), `viewer-tabs` (`notes` window, key `viewer-notes`) → `main.js` dispatch | the props names in `main.js` change, or a menu's row count changes without the caller's popup height (`rows * 30 + 8`) |
 | `tab.new` / `pane.split` with `mod: "viewer"` | `viewer-new-menu` Doc… and the `viewer-pane` header button (`{dir, on, empty: true}`), `viewer-files` folder double-click (`{dir, on}`) → `DocTab` | the props drift from `DocTab.toTab()` in `doc-tab.js` |
-| `${appHome()}/mods/viewer/paste.py` | `viewer-files/clipboard.js` → the core's paste helper | `paste.py`'s arguments or output change |
+| `${appHome()}/mods/viewer/paste.py` | `viewer-files/clipboard.js` → the core's paste helper | `paste.py`'s arguments or output change, or `receive.py` leaves its folder |
 | `mods/viewer/icons/file-text.svg` | `viewer-new-menu`, `viewer-pane` | the icon is renamed |
 | `link_handlers: ["viewer"]` | the layout → `link.js` | a custom layout leaves it out: Cmd-click on terminal paths stops reaching the viewer |
 
@@ -52,7 +53,7 @@ flowchart TD
   Paths["paths.js<br/>list, stamps, watchChildren"]
   Storage["notes-storage.js"]
   Clip["clipboard.js"]
-  Paste["paste.py"]
+  Paste["paste.py<br/>receive.py"]
   Inbox["Inbox<br/>ui.js"]
 
   main --> hosts
@@ -99,10 +100,22 @@ Solid arrows are imports. Dotted arrows are the wake path below.
   cross-view work goes through an `Inbox`; a retained `cx` from another view redraws the
   wrong view and dies with it.
 - **One watch per folder** serves every view (`watchChildren`), within a budget of 48 of
-  Herdr's 64 watch slots; folders over budget are re-checked every 10 seconds instead.
-- **Remote files have no watch.** `Viewer.armPoll` checks size and mtime of the shown remote
-  file and folder in one `stamps` call, about every 4 seconds while the window is active and
-  20 while it isn't, only while the host says it is visible.
+  Herdr's 64 watch slots; folders over budget are re-checked every 10 seconds instead. A folder
+  that doesn't exist yet (a space's Notes before its first note) is waited for with a watch on
+  its parent or grandparent, never a whole home or `/`. Farther up, macOS's recursive watch
+  would wake on every change in a big tree, so that case, and any watch that ends empty
+  (rejected, over budget), falls back to the 10-second check rather than re-watching at once.
+- **Remote files have no watch and no timer.** `Viewer.noticeRemote`, called from render,
+  checks size and mtime of the shown remote file and folder in one `stamps` call when the
+  person comes back: the window to the front, or focus having moved since this view's last
+  render. Herdr never renders a hidden copy, so a doc tab can't see focus leave and return;
+  every copy of the viewer mod counts focus moves in shared module state when it renders
+  (`noticeFocus`, from `Doc.render`), and in `dock-main` the Notes sidebar renders on every
+  tab switch. Without another shown viewer copy, a tab switch and back looks like no move, and
+  the Reload button covers it. A click in Preview checks at most every 5 s (Edit has none: the save's
+  `expected` text catches a change), and the header's Reload button checks at once. Any other
+  render checks nothing: busy agents re-render a view all the time, which made a render-time
+  check a poll. A hidden view doesn't render, so it never checks.
 - **The picker** reads the focused terminal's printed paths, builds a project index only on the
   first search keystroke, and hands a chosen file to a Viewer under it through `openHere` in
   `doc-tab.js` (which posts to that Viewer's `Inbox`). Its index: [picker-index.md](state-machines/picker-index.md).
@@ -118,14 +131,20 @@ Everything below runs on the Mac running Herdr unless it says `on`, which means 
 `hc run --on`). Nothing runs on either machine between those calls except the watches, the page
 server and the tunnels.
 
+The Python helpers are the `.py` files beside the JavaScript, each run through `python()` in
+`python.js`: by path here, and on another machine from a copy in its `~/.cache/herdr-viewer/py/`
+that the build's first call there installs, so a picker keystroke sends only its arguments.
+`save.py` and `server.py` are sent as `python3 -c` text instead: a save goes through `hc exec -i`
+for its stdin, and the page server is a terminal started with `hc run`.
+
 | What | Where | Lives |
 |---|---|---|
 | The mods (QuickJS in Herdr's VM) | Mac | while Herdr runs |
 | Folder watches (`watchFolder`) | Mac, local folders only | while a view lists or shows the folder |
-| `stamps`, `list`, `isFile`, notes catalog, remote save (`REMOTE_WRITE`), paste receive, image `cat` | `on` the file's machine | one call |
-| Picker `build` / `search` / `browse` (`PICKER` in `picker.js`) | the focused terminal's machine, Mac or `on` | one call; Herdr may kill a build when the picker closes |
+| `stamps.py`, `list`, `isFile`, `notes.py`, remote save (`save.py`), paste receive (`receive.py`), image `cat` | `on` the file's machine | one call; local Notes create, search and `space.json` use `fs/promises`, and a local paste receives inside `paste.py` |
+| Picker `build` / `search` / `browse` (`picker.py`) | the focused terminal's machine, Mac or `on` | one call; Herdr may kill a build when the picker closes |
 | `paste.py` reading the clipboard | Mac | one paste |
-| `mmdc`, `curl` (mermaid.ink, image URLs), `open` / `xdg-open` | Mac | one call |
+| `mmdc`, `curl` (image URLs), `open` / `xdg-open` (local files, PDFs, `mailto:`) | Mac | one call; http(s) URLs open through `cx.open_url`, mermaid.ink through `fetch` |
 | Page server (`server.py`, terminal `viewer-pages`) | `on` the page's machine | until stopped, or an hour without a connection |
 | Tunnel (`ssh -L`, terminal `viewer-tun-…`) | Mac, `cat` session on the machine | until stopped, or an hour without traffic (OpenSSH 9.7+) |
 
@@ -144,6 +163,7 @@ server and the tunnels.
 | `appHome/shared.json` | Mac | shared state: `viewer.mermaid-ink`, popout sizes, each pane's shown file, the last note per space, hidden-files toggle | Herdr, from `setShared` |
 | `appHome/data/notes/<space>-<id>/` | Mac | a local space's notes, their pasted images, `space.json` | `notes-storage.js`, `clipboard.js` |
 | `~/.config/herdr-app/data/notes/<space>-<id>/` | the remote | a remote space's notes, the same folder that machine's own Herdr uses | `notes-storage.js` |
-| `~/.cache/herdr-viewer/picker/index-v1-<key>` | the indexed machine | a NUL-separated path index; reused for 60 s, deleted after 10 min unused | `PICKER` build |
+| `~/.cache/herdr-viewer/picker/index-v1-<key>` | the indexed machine | a NUL-separated path index; reused for 60 s, deleted after 10 min unused | `picker.py build` |
+| `~/.cache/herdr-viewer/py/<name>-<hash>.py` | the remote | the Python helpers a call runs there (`picker.py`, `notes.py`, `stamps.py`), so a call sends only its arguments; a newer build's copy replaces the older and clears temp copies a killed install left | `python.js` |
 | `~/.cache/herdr-viewer/roots` | the remote | folders the page server may hand out, emptied when it starts | `pages.js` (`ALLOW`), read by `server.py` per request |
 | `.viewer-paste-*` beside the destination | either | a paste in progress; cleared after an hour if abandoned | `paste.py` |

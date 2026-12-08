@@ -23,6 +23,7 @@ import Picker from "./picker.js";
 import Diagram from "./diagram.js";
 import Menu from "./menu.js";
 import { openAny } from "./pages.js";
+import { noticeFocus } from "./viewer.js";
 
 export default class Doc extends View {
   init(_p, cx) {
@@ -30,8 +31,8 @@ export default class Doc extends View {
     // Close after opening: a remote page may wait on its tunnel, and a closed popup's work may stop.
     if (p.open) {
       this.opening = p.open.path;
-      cx.spawn(async () => {
-        await openAny(p.open.path, p.open.on);
+      cx.spawn(async cx => {
+        await openAny(p.open.path, p.open.on, cx);
         if (p.overlay) closeOverlay(p.overlay);
       });
       return;
@@ -47,6 +48,7 @@ export default class Doc extends View {
     if (this.view?.close) await this.view.close(cx);
   }
   render(cx) {
+    noticeFocus();
     if (this.view) return this.view.render(cx);
     const t = theme(); // the open popup, while a remote page's tunnel comes up
     return div().size_full().px(10).flex().items_center().bg(t.popover).text_size(12).text_color(t.dim).truncate()

@@ -78,7 +78,9 @@ export default class NewMenu extends View {
     cx.spawn(async cx => {
       try {
         this.agents = await knownAgents({ on: machine });
-        setShared(KNOWN, { ...shared(KNOWN), [where]: this.agents });
+        // Each write re-renders every mod: write only news.
+        if (JSON.stringify(this.agents) !== JSON.stringify(shared(KNOWN)?.[where]))
+          setShared(KNOWN, { ...shared(KNOWN), [where]: this.agents });
       }
       catch { this.failed = true; }
       cx.notify();

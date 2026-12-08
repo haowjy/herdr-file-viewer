@@ -50,20 +50,21 @@ function savedPanels() {
   return {};
 }
 
+const NOTES_POPOUT = Symbol.for("viewer.notes-popout");
+
 export default class Tabs extends View {
   init(_props, cx) {
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     if (!checking()) {
-      // Window overlays don't survive restarts, so clear any stale popout id from a prior session.
-      setShared("viewer.notes-popout", null);
       cx.spawn(async () => {
         for (;;) {
           if (await nextCommand() === "notes") {
-            const id = shared("viewer.notes-popout");
+            // The viewer's Notes window keeps its overlay id here (same VM as every mod).
+            const id = globalThis[NOTES_POPOUT];
             if (id) {
-              setShared("viewer.notes-popout", null);
+              delete globalThis[NOTES_POPOUT];
               closeOverlay(id);
             } else {
               openOverlay({ kind: "window", key: "viewer-notes", mod: "viewer", props: { notes: true } });

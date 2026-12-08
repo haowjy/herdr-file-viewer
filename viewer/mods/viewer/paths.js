@@ -1,6 +1,8 @@
 // Paths on a machine: names, `~`, folder listings. `on` is a machine name from
 // `hc machine ls`, or null for this computer.
+import { exists } from "fs/promises";
 import { exec, home, watchFolder } from "herdr";
+import { python } from "./python.js";
 
 export const DOC = /\.(md|mdx|markdown)$/i;
 export const previewable = file => DOC.test(file) || /\.(csv|tsv|mmd)$/i.test(file);
@@ -26,7 +28,7 @@ const homes = new Map();
 export async function homeOf(on) {
   if (!on) return home();
   if (!homes.has(on)) {
-    const h = (await exec("sh", ["-c", 'printf %s "$HOME"'], { on })).stdout.trim();
+    const h = (await exec("printenv", ["HOME"], { on })).stdout.trim();
     if (!h.startsWith("/")) throw new Error(`Can't find the home folder on ${on}`);
     homes.set(on, h);
   }
@@ -38,7 +40,7 @@ export async function expand(path, on) {
 }
 /** Does this path name a file (rather than a folder or nothing)? */
 export async function isFile(path, on) {
-  const r = await exec("sh", ["-c", 'test -f "$1"', "doc", path], { on });
+  const r = await exec("test", ["-f", path], { on });
   return r.code === 0;
 }
 /** Absolute → `~/x` for display, when the home is already known. */
@@ -49,9 +51,10 @@ export function tilde(path, on) {
 /** A folder as the person reads it: `homebox:~/x`, or `~/x` here. */
 export const where = (dir, on) => `${on ? on + ":" : ""}${tilde(dir, on)}`;
 
-/** Entries of a folder, folders first, without `.git`. */
+/** Entries of a folder, folders first, without `.git`: the first 10,000 the shell globs (sorted
+ *  by name), which the filter box searches; the list draws 500 of them. */
 export async function list(dir, on) {
-  const script = 'for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; n=${p##*/}; [ "$n" = .git ] && continue; if [ -d "$p" ]; then k=d; else k=f; fi; printf "%s\\0%s\\0" "$k" "$n"; done; test -d "$1"';
+  const script = 'i=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; n=${p##*/}; [ "$n" = .git ] && continue; if [ -d "$p" ]; then k=d; else k=f; fi; printf "%s\\0%s\\0" "$k" "$n"; i=$((i+1)); [ "$i" -ge 10000 ] && break; done; test -d "$1"';
   const r = await exec("sh", ["-c", script, "doc", dir], { on });
   if (r.code !== 0) throw new Error(r.stderr.trim() || `Cannot list ${dir}`);
   const f = r.stdout.split("\0"), out = [];
@@ -61,15 +64,7 @@ export async function list(dir, on) {
 
 /** "size:mtime" (or null when missing) for each path, in one process on that machine. */
 export async function stamps(paths, on) {
-  const script = `import json, os, sys
-def stamp(path):
-    try:
-        s = os.stat(path)
-        return f"{s.st_size}:{s.st_mtime_ns}"
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-print(json.dumps([stamp(p) for p in sys.argv[1:]]))`;
-  const r = await exec("python3", ["-c", script, ...paths], { on });
+  const r = await python("stamps.py", paths, { on });
   if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot stat the file");
   return JSON.parse(r.stdout);
 }
@@ -89,6 +84,12 @@ const WATCH_BUDGET = 48;
 const watches = new Map();
 const pendingWatches = new Set();
 
+async function closeAncestor(dir) {
+  for (let up = dirname(dir), i = 0; i < 2 && up !== "/" && up !== home(); up = dirname(up), i++)
+    if (await exists(up)) return up;
+  return null;
+}
+
 async function watchFrom(entry, cx) {
   const { dir, listeners } = entry;
   const live = () => watches.get(dir) === entry;
@@ -97,31 +98,55 @@ async function watchFrom(entry, cx) {
     const listing = () => entries ??= list(dir, null);
     for (const listener of listeners) listener(paths, listing);
   };
+  // One pending watch on `folder`; [] when it was rejected or cancelled.
+  const once = async folder => {
+    let watch;
+    try { watch = entry.watch = watchFolder(folder); }
+    catch { return []; /* Large trees can exceed the host's watch limit. */ }
+    pendingWatches.add(watch);
+    let settled = false;
+    try {
+      const changed = await watch.catch(() => []);
+      settled = true;
+      return changed;
+    } finally {
+      if (!settled) watch.cancel();
+      pendingWatches.delete(watch);
+      if (entry.watch === watch) entry.watch = null;
+    }
+  };
+  // The watch reports resolved paths (macOS: /tmp/x.md as /private/tmp/x.md); listeners compare
+  // against `dir` as the view spells it. Resolve it once, only when a batch shows they differ.
+  let real = null;
+  const spelled = async changed => {
+    if (changed.every(c => c === dir || c.startsWith(`${dir}/`))) return changed;
+    real ??= (await exec("realpath", [dir]).catch(() => null))?.stdout.trim() || null;
+    if (!real) return changed;
+    return changed.map(c => c === real ? dir : c.startsWith(`${real}/`) ? dir + c.slice(real.length) : c);
+  };
   let catchUp = false;
   while (live()) {
+    if (catchUp) publish([dir]);
     let changed = [];
     if (pendingWatches.size < WATCH_BUDGET) {
-      let watch;
-      try { watch = entry.watch = watchFolder(dir); }
-      catch { /* Large trees can exceed the host's watch limit. */ }
-      if (watch) {
-        pendingWatches.add(watch);
-        let settled = false;
-        try {
-          if (catchUp) publish([dir]);
-          changed = await watch.catch(() => []);
-          settled = true;
-        } finally {
-          if (!settled) watch.cancel();
-          pendingWatches.delete(watch);
-          if (entry.watch === watch) entry.watch = null;
-        }
+      changed = await spelled(await once(dir));
+      // A folder that doesn't exist yet (a space's Notes before its first note) can't be
+      // watched; wait on its parent or grandparent until it appears. A farther ancestor
+      // (macOS watches recursively, so a big tree wakes this on every change), a home or
+      // `/`, and a watch that ends empty (rejected, over budget) fall back to the 10 s check.
+      if (!changed.length && live() && !await exists(dir)) {
+        let up;
+        while (pendingWatches.size < WATCH_BUDGET && (up = await closeAncestor(dir))
+          && (await once(up)).length && live() && !await exists(dir));
+        if (!live()) return;
+        if (await exists(dir)) { catchUp = true; continue; }
       }
     }
     if (!live()) return;
     // macOS watches recursively; only the listed folder and its direct children matter.
-    const near = changed.length ? changed.filter(c => c === dir || dirname(c) === dir) : [dir];
+    const near = changed.filter(c => c === dir || dirname(c) === dir);
     if (near.length) publish(near);
+    // An empty watch (rejected, cancelled, over budget) re-lists once every 10 s instead.
     catchUp = !changed.length;
     if (catchUp) await cx.sleep(10000);
   }

@@ -11,6 +11,12 @@ import tempfile
 import time
 from urllib.parse import unquote, urlsplit
 
+# Herdr reloads a mod when a file in its folder changes: no __pycache__ beside these files.
+sys.dont_write_bytecode = True
+from receive import receive  # noqa: E402
+
+RECEIVE = (Path(__file__).parent / "receive.py").read_text(encoding="utf-8")
+
 MIB = 1 << 20
 # Leave headroom for reading the clipboard and shutting down within Herdr's
 # 600-second cap. A budget applies to the whole selection, not to each file.
@@ -18,71 +24,6 @@ LIMITS = {
     False: (4096, 8),  # local: MiB, budgeted MiB per second
     True: (512, 3),    # remote (~7 MB/s measured; 3 MiB/s leaves >2x margin)
 }
-
-# Stage beside the destination, then publish a complete file under an unused name.
-# Checking the byte count also catches an interrupted stdin stream from hc. First clear
-# staging folders that earlier pastes abandoned over an hour ago.
-RECEIVE = """
-from contextlib import nullcontext
-import errno, os, shutil, sys, tempfile, time
-
-directory, name, size, mode, *staged = sys.argv[1:]
-before = time.time() - 3600
-with os.scandir(directory) as entries:
-    for entry in entries:
-        if not entry.name.startswith(".viewer-paste-") or not entry.is_dir(follow_symlinks=False):
-            continue
-        try:
-            info = entry.stat(follow_symlinks=False)
-            if info.st_uid == os.getuid() and info.st_mtime < before:
-                shutil.rmtree(entry.path)
-        except FileNotFoundError:
-            pass
-mask = os.umask(0)
-os.umask(mask)
-mode = int(mode) if mode else 0o666 & ~mask
-no_links = {errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV}
-scratch = nullcontext() if staged else tempfile.TemporaryDirectory(dir=directory, prefix=".viewer-paste-")
-with scratch as tmp:
-    path = staged[0] if staged else os.path.join(tmp, "bytes")
-    if not staged:
-        with open(path, "wb") as upload:
-            shutil.copyfileobj(sys.stdin.buffer, upload)
-    if os.path.getsize(path) != int(size):
-        sys.exit("File transfer was incomplete")
-    def set_mode(fd):
-        try:
-            os.fchmod(fd, mode)
-        except OSError as error:
-            if error.errno not in (errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM):
-                raise
-    stem, ext = os.path.splitext(name)
-    with open(path, "rb") as source:
-        set_mode(source.fileno())
-        for n in range(1, 10001):
-            candidate = name if n == 1 else f"{stem}-{n}{ext}"
-            target = os.path.join(directory, candidate)
-            try:
-                try:
-                    os.link(path, target)
-                except OSError as error:
-                    if error.errno not in no_links:
-                        raise
-                    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                    try:
-                        with os.fdopen(fd, "wb") as out:
-                            shutil.copyfileobj(source, out)
-                            set_mode(out.fileno())
-                    except BaseException:
-                        os.unlink(target)
-                        raise
-            except FileExistsError:
-                continue
-            print(candidate)
-            break
-        else:
-            sys.exit("Couldn't find an unused file name")
-"""
 
 MAC_CLIPBOARD = """
 ObjC.import("AppKit");
@@ -185,18 +126,23 @@ def clipboard(tmp, allow_files, deadline):
 
 
 def transfer(directory, machine, name, source, *, mode, size, deadline):
-    def send(argv, **kwargs):
+    if not machine:
+        return receive(directory, name, size, mode, source)
+
+    def there(argv, **kwargs):
         return run(argv, deadline=deadline, machine=machine, **kwargs)
-    receive = ["python3", "-c", RECEIVE, directory, name, str(size), mode]
-    if not machine or size <= 8 * MIB:  # hc buffers at most 8 MiB of stdin
-        return send(receive, stdin=source, stdout=subprocess.PIPE)
-    stage = send(["mktemp", "-d", os.path.join(directory, ".viewer-paste-XXXXXX")],
-                 stdout=subprocess.PIPE).decode().rstrip("\n")
+
+    def line(argv, **kwargs):
+        return there(argv, stdout=subprocess.PIPE, **kwargs).decode().rstrip("\n")
+    remote = ["python3", "-c", RECEIVE, directory, name, str(size), mode]
+    if size <= 8 * MIB:  # hc buffers at most 8 MiB of stdin
+        return line(remote, stdin=source)
+    stage = line(["mktemp", "-d", os.path.join(directory, ".viewer-paste-XXXXXX")])
     path = os.path.join(stage, "bytes")
     try:
         while chunk := source.read(4 * MIB):
-            send(["sh", "-c", 'cat >> "$1"', "_", path], input=chunk)
-        return send([*receive, path], stdout=subprocess.PIPE)
+            there(["sh", "-c", 'cat >> "$1"', "_", path], input=chunk)
+        return line([*remote, path])
     finally:
         try:
             run(["sh", "-c", 'rm -f "$1/bytes"; rmdir "$1"', "_", stage], machine=machine,
@@ -223,9 +169,8 @@ def paste(directory, machine, allow_files):
             for file, info in zip(files, stats):
                 mode = "" if file == tmp else str(info.st_mode & 0o777)
                 with file.open("rb") as source:
-                    saved = transfer(directory, machine, file.name, source, mode=mode,
-                                     size=info.st_size, deadline=deadline)
-                    names.append(saved.decode().rstrip("\n"))
+                    names.append(transfer(directory, machine, file.name, source, mode=mode,
+                                          size=info.st_size, deadline=deadline))
         return {"names": names}
     except (OSError, ValueError) as error:
         return {"names": names, "error": str(error)}
