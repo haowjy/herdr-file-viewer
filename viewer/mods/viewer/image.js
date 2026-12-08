@@ -15,7 +15,8 @@ const nextSweep = new Map();
 const RANGED = typeof fs.stat === "function";
 
 /** A local file's first `length` bytes, or more where Herdr has no ranged reads. */
-export const readHead = (path, length = 65536) => RANGED ? readFile(path, { position: 0, length }) : readFile(path);
+// async: Herdr throws a grant denial synchronously, and callers handle it with .catch.
+export const readHead = async (path, length = 65536) => RANGED ? readFile(path, { position: 0, length }) : readFile(path);
 
 /** At most daily, delete files in a cache folder under the app home that haven't been read
  *  or written for a week, except `keep`. Resolves when a sweep ran; undefined when none was due. */

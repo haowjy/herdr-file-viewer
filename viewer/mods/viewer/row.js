@@ -10,7 +10,7 @@ export async function handleRow({ menu, target, args }) {
     // with DocTab.toTab(): the viewer owns making this tab.
     const space = spaces().find(s => s.id === target.space);
     run("tab.new", { name: "Empty file", space: target.space, mod: "viewer",
-      props: { dir: target.folder ?? space?.folder ?? null, on: space?.machine ?? null, empty: true } });
+      props: { dir: target.folder || space?.folder || null, on: space?.machine ?? null, empty: true } });
     return "handled";
   }
   const { path, on, isDir } = target;

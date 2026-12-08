@@ -17,7 +17,9 @@ function formatSize(bytes) {
 
 async function fileSize(path, on) {
   // Herdr's fs.stat (where the build has it) reads only under home; python3 covers the rest.
-  const local = !on && typeof fs.stat === "function" ? await fs.stat(path).catch(() => null) : null;
+  // A path outside home throws at the call (Herdr checks the grant before the promise).
+  let local = null;
+  if (!on && typeof fs.stat === "function") try { local = await fs.stat(path); } catch { /* python3 below */ }
   if (local) return local.size || null;
   const r = await exec("python3", ["-c", "import os,sys; print(os.stat(sys.argv[1]).st_size)", path], { on }).catch(() => null);
   const bytes = Number(r?.code === 0 ? r.stdout.trim() : NaN);

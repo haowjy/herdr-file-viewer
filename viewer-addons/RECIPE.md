@@ -5,7 +5,7 @@ Three small clones of Herdr's own panels, plus a cloned layout that uses them. T
 **Stock Herdr only.** On a Herdr build with mod extension points the core piece does all of this itself, and installing these too shows a second Files viewer and Notes list in `dock-main`. Before installing, check which build runs (Herdr rewrites `herdr.d.ts` on every start):
 
 ```sh
-grep -q callHandler ~/.config/herdr-app/herdr.d.ts && echo extension-points || echo stock
+grep -qs callHandler ~/.config/herdr-app/herdr.d.ts && echo extension-points || echo stock
 ```
 
 Install these only on `stock`. On `extension-points`, install `viewer/` alone (its `RECIPE.md`).
@@ -22,7 +22,7 @@ Install these only on `stock`. On `extension-points`, install `viewer/` alone (i
 
 ## How it behaves
 
-- `viewer-files` uses the shipped Files refresh (shared Git status, folder watch, 10s poll, pause while the window is inactive). Rows act on the file under the pointer, not the focused terminal. A file click puts `{ path, on, space }` in the VM mailbox and selects `files-doc` in the `panel-body` stack. The panel takes the request once. On a space switch, it saves unsaved edits or keeps them as a draft, and the tab bar restores the new space’s Files list, Changes panel, or hidden panel. Clicking an HTML page or PDF goes through the viewer's one-row `open` popup. A double-click on a folder runs `pane.split` with `{dir, on}` directly, so it opens a folder view beside the focused pane rather than reading the directory as a file.
+- `viewer-files` uses the shipped Files refresh (shared Git status, folder watch, 10s poll, pause while the window is inactive). Rows act on the file under the pointer, not the focused terminal. A file click writes `{ path, on, space, at }` to the `viewer.open-panel` shared key and selects `files-doc` in the `panel-body` stack. The panel takes the request once. On a space switch, it saves unsaved edits or keeps them as a draft, and the tab bar restores the new space’s Files list, Changes panel, or hidden panel. Clicking an HTML page or PDF goes through the viewer's one-row `open` popup. A double-click on a folder runs `pane.split` with `{dir, on}` directly, so it opens a folder view beside the focused pane rather than reading the directory as a file.
 - Right-click builds a popup sized `rows * 30 + 8`, passing `{path, on, dir}` to the viewer's `menu` mode. All items act on that path, then close the overlay.
 - The Files panel handles paste only while it has keyboard focus. `viewer-files` runs the core viewer's `paste.py`. It uses local clipboard tools and `python3` on the app and destination machines. A paste can total up to 4 GiB locally or 512 MiB remotely. Images use 0666 minus the destination process’s umask; copied files keep their read, write and execute permissions where supported.
 - `viewer-tabs` opens `viewer-new-menu` from `+` at 250×543 px instead of the shipped `new-menu`, and treats `files-doc` as part of `files` so the Files button stays lit and per-space panel memory doesn't snap back. Everything else about the tab bar is unchanged.
@@ -42,7 +42,7 @@ Install these only on `stock`. On `extension-points`, install `viewer/` alone (i
 
 - These are clones of shipped code at version 0.1.20, recorded in each `mod.json` and the layout's `cloned_from`. Herdr replaces shipped mods and layouts at startup but leaves clones alone. After upgrading Herdr, re-clone and redo these changes to pick up newer shipped code.
 - Names must stay unique. If `viewer-tabs`, `viewer-files`, `viewer-new-menu` or `dock-main` already exist, rename every reference together: the layout's `mod` values, `openOverlay` mod names and the mods' own asset paths.
-- The mailbox lives in the VM so a panel mounting for the first time gets the click and a restart cannot replay it.
+- The hand-off is shared data so a panel mounting for the first time gets the click, and the fork's isolated link handler can use the same key. `shared.json` persists it, so the panel ignores a click older than 10 s: a restart cannot replay it.
 - A popup needs its height up front. The viewer's `menu` mode always draws three rows for a file and `viewer-files` sizes its popup to `rows * 30 + 8`; changing the menu's row count means changing both.
 - The Doc… row's props must stay in step with `DocTab.toTab()` in the core piece's `doc-tab.js`, or blank docs will behave differently depending on how they were opened.
 - This piece does nothing without the `viewer` mod installed. It does not switch layouts for you.

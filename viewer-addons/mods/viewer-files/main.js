@@ -2,7 +2,7 @@
 // HTML pages open in the browser, PDFs open in the system app, and right-click shows the viewer menu.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, v_virtual_list, VirtualListScrollHandle, Scrollbar } from "gpui-base";
-import { spaces, panes, focused, exec, watchFolder, theme, settings, window, layout, props, openOverlay, run } from "herdr";
+import { spaces, panes, focused, exec, watchFolder, theme, settings, window, layout, props, openOverlay, run, setShared } from "herdr";
 import { pasteInto, pasteKey } from "./clipboard.js";
 
 // HTML pages and PDFs go through the viewer's one-row popup; right-click opens the viewer's
@@ -353,7 +353,7 @@ export default class Files extends View {
 
   openInPanel(path) {
     if (!this.current(this.context)) return;
-    globalThis[Symbol.for(OPEN_PANEL)] = { path: under(this.root, path), on: this.on ?? null, space: this.context.space };
+    setShared(OPEN_PANEL, { path: under(this.root, path), on: this.on ?? null, space: this.context.space, at: Date.now() });
     run("layout.select", { stack: "panel-body", child: "files-doc" });
   }
 

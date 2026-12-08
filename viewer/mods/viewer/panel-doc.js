@@ -1,12 +1,13 @@
 import { div } from "gpui-kit";
-import { checking, focused, layout, run } from "herdr";
+import { checking, focused, layout, run, shared, setShared } from "herdr";
 import { basename, layoutNode, viewerBlock } from "./paths.js";
 import { OPEN_PANEL } from "./pages.js";
 import { button, openAsTabButton } from "./ui.js";
 import { openPopout, popoutButton } from "./popout.js";
 import Viewer, { openInViewer } from "./viewer.js";
 
-const mailbox = Symbol.for(OPEN_PANEL);
+// A click older than this is one a restart replayed from shared.json, not the person's.
+const FRESH_MS = 10000;
 const activeSpace = () => focused()?.space ?? null;
 
 export default class PanelDoc {
@@ -93,10 +94,10 @@ export default class PanelDoc {
 
   render(cx) {
     this.syncSpace();
-    const nav = globalThis[mailbox];
+    const nav = shared(OPEN_PANEL);
     if (nav) {
-      delete globalThis[mailbox];
-      if (nav.space === this.space) cx.timer.after(0, cx => {
+      setShared(OPEN_PANEL, null);
+      if (nav.space === this.space && Date.now() - nav.at < FRESH_MS) cx.timer.after(0, cx => {
         if (nav.space === activeSpace()) this.open(nav.path, cx, nav);
       });
     }

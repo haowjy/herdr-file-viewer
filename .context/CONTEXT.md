@@ -19,15 +19,18 @@ extension points. Each is a contract with Herdr, documented in the installed `AG
 | Seam | From → to | Breaks if |
 |---|---|---|
 | `mod.json` `blocks`: `files-doc` in `panel-body` after `files` (`"tab": "files"`), `notes` in `sidebar-lists` after `agents` | Herdr → `PanelDoc`, `Notes`, as `viewer:files-doc` / `viewer:notes` | a target id leaves Herdr's layouts (reported in `herdr-app status`), or code looks a block up by id without `viewerBlock` |
-| link rule `.` + `link.js` `handleLink`, `source.mod === "files"` | Files click (`offerFile`) → HTML `openAny`, PDF `openAny`, rest `openInPanel` (`pages.js`): the panel mailbox + `layout.select viewer:files-doc` | the rule narrows (Files clicks on other files go to Files' own preview) or the mailbox shape changes |
+| link rule `.` + `link.js` `handleLink`, `source.mod === "files"` | Files click (`offerFile`) → HTML `openAny`, PDF `openAny`, rest `openInPanel` (`pages.js`): the `viewer.open-panel` shared key + `layout.select viewer:files-doc` | the rule narrows (Files clicks on other files go to Files' own preview) or the key's shape changes |
 | `mod.json` `menus` rows, `"handler": true` | + menu (`new`, target `{space, folder}`) and Files right-click (`files`, target `{path, on, dir, isDir}`) → `row.js` `handleRow` | `args.do` values drift between `mod.json` and `row.js`; Doc… props drift from `DocTab.toTab()` |
 | `"paste_handler": true` | Files paste → `paste.js` `handlePaste({dir, on})` → `pasteInto` → `paste.py`, answering the last saved path | `paste.py`'s output changes |
 | `viewer.notes` command (the person binds it in `keys.json`) | Herdr → the sidebar `Notes` copy → `toggleNotesPopout` | the sidebar list stops being the only copy that awaits `nextCommand` (each listening copy toggles once) |
 
-Handlers (`link.js`, `row.js`, `paste.js`) run without a view or `cx`: they open tabs, panes or
-the browser, or hand work to the panel through the mailbox. A build with menu rows but no
-handler rows opens a row's mod as an overlay instead; `main.js` runs a string `props.menu`
-through `handleRow` and closes it.
+Handlers (`link.js`, `row.js`, `paste.js`) run without a view or `cx`, each call in a fresh
+QuickJS VM of its own (Herdr's `call_module` → `new_isolated`) that is dropped when the call
+returns. Nothing they set on `globalThis` or in a module-level variable reaches a view or the
+next call: they open tabs, panes or the browser, or hand work to the panel through shared data
+(`setShared`, which every VM reads). Module caches they touch (`homeOf`, `sweepCache`'s daily
+timer) start empty on each call: a remote `~` path costs one extra `exec`, and a remote HTML
+open may run the image-cache sweep again; keep anything a handler must remember in shared data.
 
 **On stock Herdr**, `viewer-addons/` holds three clones of Herdr 0.1.20 mods (`viewer-files`
 from `files`, `viewer-tabs` from `sheet-tabs`, `viewer-new-menu` from `new-menu`) and
@@ -38,7 +41,7 @@ change together:
 | Seam | From → to | Breaks if |
 |---|---|---|
 | Layout blocks `{mod: "viewer", props: {panel: true}}` (`files-doc`) and `{notes: true, collapsible: true}` (`notes`) | `dock-main.json` → `PanelDoc`, `Notes` | a block id changes: `PanelDoc`, `Notes` (through `viewerBlock`) and `viewer-tabs` look up `panel`, `panel-body`, `files-doc` and `notes` by id |
-| VM mailbox `globalThis[Symbol.for("viewer.open-panel")] = {path, on, space}` | `viewer-files` click → `PanelDoc.render` | the key or shape changes on one side. Every mod runs in one VM, so the global is shared; `PanelDoc` takes it once and deletes it, and a restart can't replay it |
+| Shared key `viewer.open-panel` = `{path, on, space, at}` | `viewer-files` click → `PanelDoc.render` | the key or shape changes on one side. `PanelDoc` takes it once and clears it to `null`. `shared.json` persists every `setShared`, so a click whose panel never rendered would survive a restart; `PanelDoc` drops one older than 10 s (`at`). The fork's `link.js` writes the same key (see above) |
 | `openOverlay({mod: "viewer", props})` | `viewer-files` (`menu`, `open`) → `main.js` dispatch | the props names in `main.js` change, or a menu's row count changes without the caller's popup height (`rows * 30 + 8`) |
 | `tab.new` / `pane.split` with `mod: "viewer"` | `viewer-new-menu` Doc… (`{dir, on, empty: true}`), `viewer-files` folder double-click (`{dir, on}`) → `DocTab` | the props drift from `DocTab.toTab()` in `doc-tab.js` |
 | `${appHome()}/mods/viewer/paste.py` | `viewer-files/clipboard.js` → the core's paste helper | `paste.py`'s arguments or output change |
@@ -147,7 +150,7 @@ server and the tunnels.
 | What | Where | Lives |
 |---|---|---|
 | The mods (QuickJS in Herdr's VM) | Mac | while Herdr runs |
-| `link.js`, `row.js`, `paste.js` handlers | Mac, in the same VM | one call each, under Herdr's timeout (30 s; paste longer) |
+| `link.js`, `row.js`, `paste.js` handlers | Mac, a fresh isolated VM per call | one call each, under Herdr's timeout (30 s; paste longer) |
 | Folder watches (`watchFolder`) | Mac, local folders only | while a view lists or shows the folder |
 | `stamps`, `list`, `isFile`, notes catalog, remote save (`REMOTE_WRITE`), paste receive, image `cat` | `on` the file's machine | one call |
 | Picker `build` / `search` / `browse` (`PICKER` in `picker.js`) | the focused terminal's machine, Mac or `on` | one call; Herdr may kill a build when the picker closes |

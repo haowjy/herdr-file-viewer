@@ -16,7 +16,7 @@ This repo holds two Herdr pieces, each in its own folder with a `RECIPE.md` and 
 The two installs differ by Herdr build, and you never install both pieces on the fork. Herdr rewrites `herdr.d.ts` each time it starts, so this tells you which build runs:
 
 ```sh
-grep -q callHandler ~/.config/herdr-app/herdr.d.ts && echo extension-points || echo stock
+grep -qs callHandler ~/.config/herdr-app/herdr.d.ts && echo extension-points || echo stock
 ```
 
 On `extension-points`, ask the agent running in Herdr:

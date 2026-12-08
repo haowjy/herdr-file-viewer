@@ -97,7 +97,7 @@ reloads every open viewer. First check which Herdr runs; on the fork install `vi
 skip the layout `cp`/`diff`, and make sure no addon or `dock-main.json` is installed:
 
 ```sh
-grep -q callHandler ~/.config/herdr-app/herdr.d.ts && echo extension-points || echo stock
+grep -qs callHandler ~/.config/herdr-app/herdr.d.ts && echo extension-points || echo stock
 mods="viewer/mods/viewer"   # extension-points
 mods="viewer/mods/viewer viewer-addons/mods/viewer-files viewer-addons/mods/viewer-tabs viewer-addons/mods/viewer-new-menu"   # stock
 for m in $mods; do
