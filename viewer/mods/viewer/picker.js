@@ -553,7 +553,8 @@ export default class Picker {
     if (!pq && !index) return this.buildIndex(cx);
 
     cx.spawn(async cx => {
-      await cx.sleep(100); // debounce both typed and programmatic changes
+      // Each search runs a process on that machine: once typing pauses (typed and programmatic changes).
+      await cx.sleep(250);
       if (id !== this.queryId) return;
       let rows, status;
       try {

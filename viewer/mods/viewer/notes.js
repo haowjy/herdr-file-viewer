@@ -153,7 +153,8 @@ class NotesList {
     state.search?.timer?.cancel();
     const query = this.query().toLowerCase();
     const search = state.search = { query, pending: Boolean(query) };
-    if (query) search.timer = cx.timer.after(75, async cx => {
+    // Body search reads every note on that machine: once typing pauses, not per keystroke.
+    if (query) search.timer = cx.timer.after(300, async cx => {
       const current = () => this.state === state && this.listActive() && state.search === search;
       if (!current()) return;
       try {
