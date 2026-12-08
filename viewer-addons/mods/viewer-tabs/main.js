@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, closeOverlay, nextCommand, theme, window, shared, setShared, layout, settings } from "herdr";
+import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
@@ -51,27 +51,10 @@ function savedPanels() {
 }
 
 export default class Tabs extends View {
-  init(_props, cx) {
+  init() {
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
-    if (!checking()) {
-      // Window overlays don't survive restarts, so clear any stale popout id from a prior session.
-      setShared("viewer.notes-popout", null);
-      cx.spawn(async () => {
-        for (;;) {
-          if (await nextCommand() === "notes") {
-            const id = shared("viewer.notes-popout");
-            if (id) {
-              setShared("viewer.notes-popout", null);
-              closeOverlay(id);
-            } else {
-              openOverlay({ kind: "window", key: "viewer-notes", mod: "viewer", props: { notes: true } });
-            }
-          }
-        }
-      });
-    }
   }
 
   savePanel(space, value) {

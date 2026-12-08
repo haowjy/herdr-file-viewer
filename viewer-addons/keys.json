@@ -1,6 +1,6 @@
 {
   "layout:dock-main": {
-    "ctrl-shift-j": "viewer-tabs.notes",
-    "cmd-shift-j": "viewer-tabs.notes"
+    "ctrl-shift-j": "viewer.notes",
+    "cmd-shift-j": "viewer.notes"
   }
 }

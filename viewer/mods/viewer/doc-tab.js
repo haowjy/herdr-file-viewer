@@ -151,7 +151,7 @@ export default class DocTab {
 
   toTab() {
     const me = this.shared();
-    if (this.empty && !this.doc.file) // keep the blank doc blank; see viewer-new-menu's Doc… row
+    if (this.empty && !this.doc.file) // keep the blank doc blank; see the + menu's Doc… row
       run("tab.new", { name: "Empty file", space: spaces().find(s => s.active)?.id, mod: "viewer", props: { dir: this.folder.dir, on: this.folder.on, empty: true } });
     else openDoc(this.doc.file ?? this.folder.dir, this.folder.on, "tab", !this.doc.file); // always a Viewer tab, including a PDF's Open button
     if (me) run("pane.close", { pane: me.pane });

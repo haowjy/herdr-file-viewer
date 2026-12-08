@@ -3,11 +3,13 @@
 // - dir:     the same, opened on a folder (its README shown, if it has one);
 // - empty:   a doc tab with no file yet ({dir, on, empty: true}): the folder's list and a
 //            blank body, no README opened; dir: null falls back to that machine's home.
-//            The + menu's Doc… makes one directly;
+//            The + menu's Doc… row (row.js) makes one directly;
 // - panel:    the Files-panel viewer (`{panel: true}`): compact header, no folder list;
 // - docWindow: a file popped out of the Files panel into a floating window;
 // - notes:    the per-space scratchpad (`{notes: true}` in the sidebar, or with `overlay` in a floating window);
-// - menu:    the Files panel's right-click menu ({path, on, dir});
+// - menu:    viewer-files' right-click menu ({path, on, dir}), on stock Herdr; a string
+//            `menu` is a mod.json `menus` row opened as an overlay (a Herdr build with
+//            menu rows but no handler rows), run as row.js runs it;
 // - diagram: a window to zoom and pan one Mermaid diagram ({image, w, h, title});
 // - open:    no view: open {path, on} as a click would, then close (HTML pages and PDFs);
 // - nothing: the open popup (`mod.open:viewer`): what the focused terminal printed;
@@ -23,6 +25,7 @@ import Picker from "./picker.js";
 import Diagram from "./diagram.js";
 import Menu from "./menu.js";
 import { openAny } from "./pages.js";
+import { handleRow } from "./row.js";
 
 export default class Doc extends View {
   init(_p, cx) {
@@ -33,6 +36,14 @@ export default class Doc extends View {
       cx.spawn(async () => {
         await openAny(p.open.path, p.open.on);
         if (p.overlay) closeOverlay(p.overlay);
+      });
+      return;
+    }
+    if (typeof p.menu === "string") {
+      this.opening = p.target?.path ?? p.target?.folder ?? "";
+      cx.spawn(async () => {
+        await handleRow(p);
+        closeOverlay(p.overlay);
       });
       return;
     }

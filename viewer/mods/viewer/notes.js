@@ -1,7 +1,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { checking, closeOverlay, focused, layout, notify, run, shared, setShared, spaces, theme, settings } from "herdr";
-import { basename, join, layoutNode, watchChildren } from "./paths.js";
+import { checking, closeOverlay, focused, layout, nextCommand, notify, run, shared, setShared, spaces, theme, settings } from "herdr";
+import { basename, join, viewerBlock, watchChildren } from "./paths.js";
 import { createNote, listRows, noteFile, noteFilename, noteFolder, noteName, noteRows, searchNotes, prepareNoteFolder, renameNote, trashNote } from "./notes-storage.js";
 import { button, copyPath, searchField, Inbox, openAsTabButton } from "./ui.js";
 import { openDoc } from "./pages.js";
@@ -13,7 +13,6 @@ import { bindShortcuts, inputClipboard } from "./shortcuts.js";
 import Viewer from "./viewer.js";
 
 const HEADER = 32;
-const NOTES_POPOUT = "viewer.notes-popout";
 const NOTES_LAST = "viewer.notes-last";
 const EXPANDED_SIZE = "notes.expanded-size";
 
@@ -36,6 +35,15 @@ function setLastNote(spaceId, file) {
 
 const openNotesPopout = (props = {}) =>
   openPopout({ key: "viewer-notes", props: { notes: true, ...props } });
+
+// The open Notes window's overlay id. Every copy of this mod shares the module, and a restart
+// closes windows and resets it, so it can't go stale the way persisted shared state would.
+let popout = null;
+const toggleNotesPopout = () => {
+  if (!popout) { openNotesPopout(); return; }
+  closeOverlay(popout);
+  popout = null;
+};
 
 class NotesList {
   initList(cx) {
@@ -355,6 +363,14 @@ export default class Notes extends NotesList {
   init(p, cx) {
     this.collapsible = Boolean(p.collapsible);
     this.initList(cx);
+    // The `viewer.notes` key command reaches only shown copies; the sidebar list is the one
+    // copy every layout with Notes shows, so it alone toggles (doc tabs would toggle again).
+    if (!checking()) cx.spawn(async cx => {
+      for (;;) {
+        if (await nextCommand() === "notes") toggleNotesPopout();
+        cx.notify();
+      }
+    });
   }
 
   close() { this.closeList(); }
@@ -378,7 +394,7 @@ export default class Notes extends NotesList {
   }
 
   toggleCollapse() {
-    const node = layoutNode(layout(), "notes");
+    const node = viewerBlock(layout(), "notes");
     if (!node) return;
     if (node.size?.px === HEADER) {
       const size = JSON.parse(localStorage.getItem(EXPANDED_SIZE) ?? '{"weight":1}');
@@ -397,7 +413,7 @@ export default class Notes extends NotesList {
 
   syncCollapse(cx) {
     if (!this.collapsible) return;
-    const collapsed = layoutNode(layout(), "notes")?.size?.px === HEADER;
+    const collapsed = viewerBlock(layout(), "notes")?.size?.px === HEADER;
     if (collapsed === Boolean(this.collapsed)) return;
     this.collapsed = collapsed;
     const state = this.state;
@@ -448,7 +464,7 @@ export class NotesWindow extends NotesList {
     this.key = "viewer-notes";
     this.frame = popoutSize(this.key);
     this.initial = { file: p.file ?? null, mode: p.mode ?? null, list: Boolean(p.list) };
-    if (!checking()) setShared(NOTES_POPOUT, this.overlay);
+    if (!checking()) popout = this.overlay;
     this.initList(cx);
     this.doc = new Viewer();
     const notes = this;
@@ -467,9 +483,9 @@ export class NotesWindow extends NotesList {
   }
 
   close() {
-    if (shared(NOTES_POPOUT) === this.overlay) setShared(NOTES_POPOUT, null);
+    if (popout === this.overlay) popout = null;
     this.closeList();
-    // Flush pending autosave edits on every close path (Ctrl-Shift-J, replace, Expand/Shrink, Esc, layout switch).
+    // Flush pending autosave edits on every close path (the viewer.notes key, replace, Expand/Shrink, Esc, layout switch).
     return this.doc.leave();
   }
 

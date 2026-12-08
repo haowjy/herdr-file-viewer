@@ -13,15 +13,25 @@
 // labelled viewer.kind (server | tunnel), viewer.machine, viewer.port (the port on that machine) and,
 // on tunnels, viewer.local (the port on this Mac), so `terminals()` is the one record of what
 // runs. A localhost link an agent printed gets a tunnel only. Nothing listens beyond 127.0.0.1.
-import { exec, hc, run, notify, spaces, terminals, readTextFile, appHome, window } from "herdr";
-import { PAGE, PDF, basename } from "./paths.js";
+import { exec, hc, run, notify, spaces, terminals, readTextFile, appHome, window, layout } from "herdr";
+import { PAGE, PDF, basename, viewerBlock } from "./paths.js";
 import { cacheFor } from "./image.js";
 
 const ROOTS = ".cache/herdr-viewer/roots"; // under that machine's home: the folders the server may hand out
 const IDLE = 3600; // seconds without traffic before a page server or tunnel stops itself
 
-/** globalThis mailbox from viewer-files to the panel Viewer (`files-doc`): open inside the panel. */
+/** globalThis mailbox to the panel Viewer (`files-doc`): open inside the panel. Every mod
+ *  runs in one VM, so viewer-files (stock Herdr) writes it too; PanelDoc takes it once. */
 export const OPEN_PANEL = "viewer.open-panel";
+
+/** Show a Files click in the layout's panel viewer; false when the layout has none. */
+export function openInPanel(path, on, space) {
+  const doc = viewerBlock(layout(), "files-doc");
+  if (!doc) return false;
+  globalThis[Symbol.for(OPEN_PANEL)] = { path, on: on ?? null, space };
+  run("layout.select", { stack: "panel-body", child: doc.id });
+  return true;
+}
 
 // Allow a page's git repo (else its folder): the person is opening it. Never a whole home
 // folder or `/`: that would hand out every web-typed file there (a ~/Documents/tax.csv).

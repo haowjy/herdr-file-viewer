@@ -2,6 +2,14 @@
 
 Three small clones of Herdr's own panels, plus a cloned layout that uses them. They give the file viewer entry points: clicking a text file or image opens it inside the Files panel, right-clicking offers a viewer menu, and the tab bar's `+` menu gains a **Doc…** row that opens a blank viewer. The core `viewer/` piece must be installed; these addons are optional.
 
+**Stock Herdr only.** On a Herdr build with mod extension points the core piece does all of this itself, and installing these too shows a second Files viewer and Notes list in `dock-main`. Before installing, check which build runs (Herdr rewrites `herdr.d.ts` on every start):
+
+```sh
+grep -q callHandler ~/.config/herdr-app/herdr.d.ts && echo extension-points || echo stock
+```
+
+Install these only on `stock`. On `extension-points`, install `viewer/` alone (its `RECIPE.md`).
+
 ![Viewer addons](preview.png)
 
 ## What you see
@@ -10,7 +18,7 @@ Three small clones of Herdr's own panels, plus a cloned layout that uses them. T
 - The Files panel lists the focused pane's folder, folders first, with Git marks. Clicking a file sends it to the panel’s viewer (`files-doc`), which displays text and images and reports unsupported binary files; clicking an `.html` / `.htm` file opens the browser, and clicking a `.pdf` opens the system viewer. Clicking a folder expands it; double-clicking opens that folder in a viewer pane beside yours, just like a doc.
 - Click the **Files** header, then Ctrl-V / Ctrl-Shift-V (Cmd-V on macOS) to save an image or copy files from the clipboard into the folder named in the header. This is the root of the Files list, even when rows below it are expanded. The last saved file is selected. This works on remote folders too; it does not use terminal paste.
 - Right-clicking a file in that panel opens a three-row popup in consistent Copy → Open order: **Copy path**, then **Open in this tab** / **Open in new tab** (or **Open in browser** / **Show source** for an HTML file).
-- The layout (`dock-main`) is Herdr's current `main` sheet: sidebar with Spaces, Agents and per-space Notes (`ctrl-shift-j` / `cmd-shift-j` toggles the floating Notes popout), rounded pane sheet, and a Files/Changes panel whose `panel-body` stack holds `files`, `files-doc` (with Pop out and Open as tab) and `changes`.
+- The layout (`dock-main`) is Herdr's current `main` sheet: sidebar with Spaces, Agents and per-space Notes (`ctrl-shift-j` / `cmd-shift-j` sends `viewer.notes`, which the Notes list answers by toggling the floating Notes popout), rounded pane sheet, and a Files/Changes panel whose `panel-body` stack holds `files`, `files-doc` (with Pop out and Open as tab) and `changes`.
 
 ## How it behaves
 
@@ -24,10 +32,10 @@ Three small clones of Herdr's own panels, plus a cloned layout that uses them. T
 ## Built from
 
 - `mods/viewer-files/main.js` — `mod.clone` of Herdr 0.1.20's `files`, handing file clicks to `viewer.open-panel` + `layout.select files-doc` (HTML and PDFs via the viewer's `open` popup), a direct `pane.split` for folder double-clicks, and the three-row menu. It owns the only Files-to-panel sender; it can't import the core viewer across mod folders. Its icons stay in its own folder.
-- `mods/viewer-tabs/main.js` — clone of `sheet-tabs` (0.1.20), including `sidebar.js` and the tab-foot SVGs. The `+` button opens `mod: "viewer-new-menu"`, and `shownPanel` treats `files-doc` as `files`. Window-control icons stay on the shipped `tabs` mod.
+- `mods/viewer-tabs/main.js` — clone of `sheet-tabs` (0.1.20), including `sidebar.js` and the tab-foot SVGs. The `+` button opens `mod: "viewer-new-menu"`, and `shownPanel` treats `files-doc` as `files`. Those are its only changes. Window-control icons stay on the shipped `tabs` mod.
 - `mods/viewer-new-menu/main.js` — clone of `new-menu` (0.1.20). Adds `currentFolder()` and the Doc… row, and grows the menu height by 31px. It loads `mods/viewer/icons/file-text.svg` from the core piece.
 - `layouts/dock-main.json` — clone of `main` (0.1.20). Uses `viewer-tabs` for the tab row, `viewer-files` for `files`, adds a `files-doc` viewer block (`{ panel: true }`) in `panel-body`, and adds a `notes` viewer block (`{ notes: true }`) under `agents` in `sidebar-lists`. Lists `viewer` in root `link_handlers` so the core mod's `link.js` handles Ctrl/Cmd-click on terminal doc paths (try `./notes.md:42`). The sheet, pane corners and layout options are inherited from `main`.
-- `keys.json` — adds `layout:dock-main` bindings (`ctrl-shift-j` / `cmd-shift-j` → `viewer-tabs.notes`).
+- `keys.json` — adds `layout:dock-main` bindings (`ctrl-shift-j` / `cmd-shift-j` → `viewer.notes`, the core mod's command). When updating from an install that bound `viewer-tabs.notes`, replace those two values.
 - Entry points used: `openOverlay` with `mod: "viewer"`, `tab.new {mod:"viewer", props:{dir,on,empty:true}}`, `run("pane.split")`, `run("layout.select")`, `closeOverlay`. APIs: `exec`, `watchFolder`, `focused`, `panes`, `spaces`, `openOverlay`, `run`, `shared`, `setShared`, `theme`, `settings`.
 
 ## Watch out
@@ -38,9 +46,11 @@ Three small clones of Herdr's own panels, plus a cloned layout that uses them. T
 - A popup needs its height up front. The viewer's `menu` mode always draws three rows for a file and `viewer-files` sizes its popup to `rows * 30 + 8`; changing the menu's row count means changing both.
 - The Doc… row's props must stay in step with `DocTab.toTab()` in the core piece's `doc-tab.js`, or blank docs will behave differently depending on how they were opened.
 - This piece does nothing without the `viewer` mod installed. It does not switch layouts for you.
+- Never install it on a Herdr with extension points (the check above). There the core mod's `blocks` add `viewer:files-doc` and `viewer:notes` to every layout, `dock-main` included, beside this layout's `files-doc` and `notes`. When Herdr upstream gains the same points, the clone each one replaces leaves this piece.
 
 ## Done when
 
+- The build check above prints `stock`.
 - `herdr-app check` passes for `mods/viewer-files`, `mods/viewer-tabs` and `mods/viewer-new-menu`.
 - After switching to `dock-main`, the `+` menu shows Doc… and opens a blank viewer in the folder Files is looking at.
 - Clicking a text file, Markdown file, or image in the Files panel opens it inside the panel (`files-doc`), with the Files button staying lit; HTML opens in the browser; PDF opens in the system viewer; double-clicking a folder opens it in a viewer pane beside the focused one.

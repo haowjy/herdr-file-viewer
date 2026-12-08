@@ -83,6 +83,10 @@ export function layoutNode(node, id) {
   return null;
 }
 
+/** One of this mod's blocks (`files-doc`, `notes`): Herdr adds mod.json `blocks` as
+ *  `viewer:<id>`; viewer-addons' dock-main (stock Herdr) names them plain `<id>`. */
+export const viewerBlock = (root, id) => layoutNode(root, `viewer:${id}`) ?? layoutNode(root, id);
+
 // Leave headroom for other mods and Herdr's own panels. Over-budget or rejected
 // watches catch up slowly instead of repeatedly reclaiming each other's slots.
 const WATCH_BUDGET = 48;

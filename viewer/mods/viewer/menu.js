@@ -1,5 +1,6 @@
 // Context menus: consistent Copy -> Open -> Manage order, with Copy path always first.
-// File/folder/image popups are 3 rows (viewer-files sizes its popup up front); note popups are 4.
+// File/folder/image popups are 3 rows (viewer-files, on stock Herdr, sizes its popup up front); note popups are 4.
+// On Herdr builds with menu rows, Files' right-click rows are mod.json `menus` (row.js) instead.
 import { svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, closeOverlay, openOverlay, appHome } from "herdr";

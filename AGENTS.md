@@ -1,8 +1,12 @@
 # herdr-file-viewer
 
-Mods that read and edit files inside Herdr. `viewer/` is the core mod and works alone;
-`viewer-addons/` clones Herdr's Files panel, sheet tab bar, `+` menu and `dock-main` layout
-to add to it. Each piece's `RECIPE.md` says how it is built.
+Mods that read and edit files inside Herdr. `viewer/` is the core mod and works alone. On
+Jimmy's Herdr fork it plugs into Herdr's own Files panel, sidebar and `+` menu through the
+fork's extension points (`mod.json` `blocks`, `menus`, `paste_handler`; Files clicks through
+`link.js`). On stock Herdr, `viewer-addons/` clones Herdr's Files panel, sheet tab bar, `+`
+menu and `dock-main` layout to give it the same entry points. One branch serves both: the
+fork installs `viewer/` alone, stock installs both, and the two sets are never installed
+together. Each piece's `RECIPE.md` says how it is built and which Herdr it installs on.
 
 ## Who It's For
 
@@ -70,9 +74,15 @@ in a window the user is typing into or on a machine their agents are working on:
   Herdr is still running; paste staging left by a killed paste is cleared after an hour.
 - **Herdr specifics.** The mod API is `gpui-kit.d.ts` and `herdr.d.ts`, which Herdr writes on
   every start (in `~/.config/herdr-app/` and the mod folders) and git ignores here: read them
-  there, they are the truth for the installed version. The addons and `dock-main` are clones of
-  Herdr 0.1.20's shipped panels because Herdr replaces shipped mods at startup and a mod can't
-  change another mod's code; after a Herdr upgrade, re-clone them (`viewer-addons/RECIPE.md`).
+  there, they are the truth for the installed version. The fork's extension points are documented
+  in that `AGENTS.md`'s "This build's additions"; stock Herdr ignores the `mod.json` keys it
+  doesn't know, so they stay in `viewer/mods/viewer/mod.json` for both. Code that needs a
+  fork-only API feature-detects it (`typeof fs.stat === "function"`), and code that finds its own
+  blocks goes through `viewerBlock` (`viewer:<id>` on the fork, `<id>` in `dock-main`). The
+  addons and `dock-main` are clones of Herdr 0.1.20's shipped panels because stock Herdr replaces
+  shipped mods at startup and a mod can't change another mod's code; after a stock Herdr upgrade,
+  re-clone them (`viewer-addons/RECIPE.md`). When upstream Herdr takes an extension point, delete
+  the clone it replaces.
 
 Where each piece runs and what it keeps on disk: [.context/CONTEXT.md](.context/CONTEXT.md).
 Every state machine, with its diagram: [.context/state-machines/index.md](.context/state-machines/index.md).
@@ -83,10 +93,13 @@ updates them in the same commit.
 
 Install is an exact copy: the repo's mod folders replace the installed ones, keeping only the
 type files Herdr generates. Herdr hot-reloads a mod the moment its files change, so installing
-reloads every open viewer.
+reloads every open viewer. First check which Herdr runs; on the fork install `viewer` only,
+skip the layout `cp`/`diff`, and make sure no addon or `dock-main.json` is installed:
 
 ```sh
-mods="viewer/mods/viewer viewer-addons/mods/viewer-files viewer-addons/mods/viewer-tabs viewer-addons/mods/viewer-new-menu"
+grep -q callHandler ~/.config/herdr-app/herdr.d.ts && echo extension-points || echo stock
+mods="viewer/mods/viewer"   # extension-points
+mods="viewer/mods/viewer viewer-addons/mods/viewer-files viewer-addons/mods/viewer-tabs viewer-addons/mods/viewer-new-menu"   # stock
 for m in $mods; do
   rsync -a --delete --exclude gpui-kit.d.ts --exclude herdr.d.ts --exclude __pycache__ "$m/" "$HOME/.config/herdr-app/mods/${m##*/}/"
 done
@@ -108,6 +121,8 @@ A live run happens in the person's own Herdr window:
 - Work in a space you create for the run, then close it and restore the space, tab, layout and
   focus they had (`herdr-app status` before and after).
 - Delete only what you created: files, notes, drafts, layout entries, `link_handlers` rows.
+- A change to a fork extension point (blocks, menus, paste, Files clicks) can't be run on stock
+  Herdr, and the addons can't be run on the fork: say which install you ran.
 - Leave no timer, watch or terminal running that no view owns.
 
 ## Docs

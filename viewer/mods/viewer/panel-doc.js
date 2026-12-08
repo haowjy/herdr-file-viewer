@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { checking, focused, layout, run } from "herdr";
-import { basename, layoutNode } from "./paths.js";
+import { basename, layoutNode, viewerBlock } from "./paths.js";
 import { OPEN_PANEL } from "./pages.js";
 import { button, openAsTabButton } from "./ui.js";
 import { openPopout, popoutButton } from "./popout.js";
@@ -21,7 +21,7 @@ export default class PanelDoc {
       current: () => this.space === activeSpace(),
       remoteVisible: () => {
         const root = layout(), panel = layoutNode(root, "panel"), body = layoutNode(panel, "panel-body");
-        return this.space === activeSpace() && !panel?.hidden && body?.active === "files-doc";
+        return this.space === activeSpace() && !panel?.hidden && body?.active === viewerBlock(body, "files-doc")?.id;
       },
     }, cx);
   }

@@ -41,6 +41,19 @@ export async function pasteImage(editor, dir, current, on = null) {
   editor.replace(`![](${name})`);
 }
 
+// Handlers (row.js) have no cx.write_to_clipboard, so text goes through the platform tool.
+const COPY_TEXT = String.raw`if command -v pbcopy >/dev/null 2>&1; then printf %s "$1" | pbcopy
+elif [ -n "$WAYLAND_DISPLAY$WAYLAND_SOCKET" ] && command -v wl-copy >/dev/null 2>&1; then printf %s "$1" | wl-copy
+elif command -v xclip >/dev/null 2>&1; then printf %s "$1" | xclip -selection clipboard
+else printf '%s\n' 'No clipboard tool here' >&2; exit 1
+fi`;
+
+export async function copyText(text) {
+  const r = await exec("sh", ["-c", COPY_TEXT, "copy", text]);
+  if (r.code !== 0) notify({ title: "Couldn't copy", body: r.stderr.trim() || "Clipboard write failed", level: "error" });
+  else notify({ title: "Path copied", body: text, level: "success", timeout: 2000 });
+}
+
 const CLIP = String.raw`if command -v osascript >/dev/null 2>&1; then
   osascript -e 'on run argv' -e 'set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)' -e 'end run' "$1"
 elif [ -n "$WAYLAND_DISPLAY$WAYLAND_SOCKET" ] && command -v wl-copy >/dev/null 2>&1; then

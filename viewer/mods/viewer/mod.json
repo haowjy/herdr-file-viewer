@@ -1,2 +1,22 @@
-{ "place": "none", "title": "Viewer", "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 720, "height": 0.6 },
-  "link_handlers": [{ "kind": "file", "pattern": "(?i)\\.(?:md|mdx|markdown|csv|tsv|mmd)$" }] }
+{
+  "place": "none",
+  "title": "Viewer",
+  "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 720, "height": 0.6 },
+  "link_handlers": [{ "kind": "file", "pattern": "." }],
+  "paste_handler": true,
+  "blocks": [
+    { "in": "panel-body", "after": "files", "tab": "files",
+      "block": { "id": "files-doc", "type": "block", "content": { "mod": "viewer", "props": { "panel": true } } } },
+    { "in": "sidebar-lists", "after": "agents",
+      "block": { "id": "notes", "type": "block", "min": 32, "size": { "weight": 1 },
+        "content": { "mod": "viewer", "props": { "notes": true, "collapsible": true } } } }
+  ],
+  "menus": [
+    { "menu": "new", "title": "Doc…", "icon": "mods/viewer/icons/file-text.svg", "handler": true },
+    { "menu": "files", "title": "Copy path", "icon": "mods/viewer/icons/copy.svg", "handler": true, "args": { "do": "copy" } },
+    { "menu": "files", "title": "Open in this tab", "icon": "mods/viewer/icons/split-right.svg", "kind": "file", "handler": true, "args": { "do": "split" } },
+    { "menu": "files", "title": "Open in viewer", "icon": "mods/viewer/icons/split-right.svg", "kind": "dir", "handler": true, "args": { "do": "split" } },
+    { "menu": "files", "title": "Open in new tab", "icon": "mods/viewer/icons/file-text.svg", "handler": true, "args": { "do": "tab" } },
+    { "menu": "files", "title": "Open in browser", "icon": "mods/viewer/icons/globe.svg", "extensions": ["html", "htm"], "handler": true, "args": { "do": "browser" } }
+  ]
+}
