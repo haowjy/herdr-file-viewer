@@ -135,6 +135,10 @@ Solid arrows are imports. Dotted arrows are the wake path below.
   the remote `cat` as its last argument; any other `target` goes to ssh, `host:port` split into
   `-p`. Tunnels use the same ssh parse (`sshDestination`) but need ssh's `-L`, so they don't
   work on a `via` machine. Each copy is checked against the stamped size before it takes its name.
+  A download takes it with `os.link` in `download.py`, to the exact path: anything already under
+  the name (a file, a folder, a link) means try `name (N).ext`, and the name is cut to fit 255
+  bytes. `ln` would write inside a folder of that name and report success. `receive.py` (paste)
+  publishes the same way but names copies `name-2.ext`, its own staging and no length cut.
 - **Pages** (`pages.js`) open local HTML with the system opener. A remote page goes
   through that machine's page server (`server.py`) and an ssh tunnel, both Herdr terminals with
   `viewer.*` labels, so `terminals()` is the only record of what runs and every view reads the

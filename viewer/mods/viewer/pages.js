@@ -14,7 +14,6 @@
 // labelled viewer.kind (server | tunnel), viewer.machine, viewer.port (the port on that machine) and,
 // on tunnels, viewer.local (the port on this Mac) and viewer.host (the far end), so `terminals()` is the one record of what
 // runs. A localhost link an agent printed gets a tunnel only. Nothing listens beyond 127.0.0.1.
-import { randomUUID } from "crypto";
 import { exec, hc, home, run, notify, spaces, terminals, window } from "herdr";
 import { PAGE, basename, catArgv, sshDestination, stamps, unowned } from "./paths.js";
 import { cacheFor, cachedCopy } from "./image.js";
@@ -185,27 +184,6 @@ export function openExternal(file, on, cx) {
   });
 }
 
-// Copy into the Downloads folder under a name nothing holds: the bytes go to a temp file in
-// `.herdr-viewer-downloads`, the viewer's own hidden folder inside Downloads (the same disk, so publishing is one
-// link, not a second copy), and are hard-linked to the first free `name.ext`, `name (1).ext`, …
-// (a link never replaces a file, so two downloads can't take the same name), so a killed copy
-// leaves nothing under a real name. The next download clears temps a killed Herdr left there
-// after an hour; nothing else in Downloads is touched, whatever its name.
-// $1 Downloads, $2 name, $3 extension, $4 temp, $5 size, then the program that prints the bytes.
-const DOWNLOAD = String.raw`dir=$1 base=$2 ext=$3 stage=$1/.herdr-viewer-downloads size=$5; tmp=$stage/$4; shift 5
-mkdir -p "$stage" && cd "$dir" || exit 1
-find "$stage" -maxdepth 1 -type f -mmin +60 -exec rm -f {} + 2>/dev/null
-trap 'rm -f "$tmp"' EXIT
-trap 'exit 1' HUP INT TERM
-"$@" > "$tmp" || exit 1
-[ "$(wc -c < "$tmp" | tr -d ' ')" = "$size" ] || { echo "The file changed while it downloaded" >&2; exit 1; }
-name="$base$ext" i=0
-until ln -- "$tmp" "$name" 2>/dev/null; do
-  i=$((i+1)); [ "$i" -gt 999 ] && { echo "No free name for $base$ext" >&2; exit 1; }
-  name="$base ($i)$ext"
-done
-printf '%s/%s' "$dir" "$name"`;
-
 const downloading = new Set();
 
 /** This computer's Downloads folder: on Linux the one the desktop names (`xdg-user-dir`, which
@@ -230,11 +208,10 @@ export function download(file, on, cx) {
       if (!stamp) throw new Error("No such file");
       const cached = on ? await cachedCopy(file, on, stamp) : null;
       if (on && !cached) notify({ title: "Downloading", body: `${on}:${file}`, timeout: 4000 });
-      const dot = name.lastIndexOf("."), ext = dot > 0 ? name.slice(dot) : "";
+      // Into the Downloads folder under a name nothing holds, never half-written: download.py.
       const dir = await downloadsDir();
-      const r = await exec("sh", ["-c", DOWNLOAD, "download", dir, name.slice(0, name.length - ext.length), ext,
-        randomUUID(), stamp.split(":")[0], ...await catArgv(cached ?? file, cached ? null : on)],
-      { timeout: 600000 });
+      const r = await python("download.py", [dir, name, stamp.split(":")[0],
+        ...await catArgv(cached ?? file, cached ? null : on)], { timeout: 600000 });
       if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file");
       const saved = r.stdout;
       notify({ title: "Downloaded", body: saved, level: "success", timeout: 4000 });
