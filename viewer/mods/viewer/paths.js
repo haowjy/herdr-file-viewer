@@ -64,11 +64,12 @@ async function machine(on) {
   if (!m) throw new Error(`No machine ${on}`);
   return m;
 }
-/** ssh's arguments for a target: ssh reads no `host:port`, so the port goes in -p. */
+/** ssh's arguments for a target: ssh reads no `host:port` or `[v6]`, so the port goes in -p
+ *  and the brackets go; `--` keeps a target that starts with `-` from reading as an option. */
 function sshArgs(target) {
   const m = /^(.+):(\d+)$/.exec(target);
-  if (!m || (m[1].includes(":") && !/^(.*@)?\[.*\]$/.test(m[1]))) return [target];
-  return ["-p", m[2], m[1].replace(/\[(.*)\]$/, "$1")];
+  const port = m && (!m[1].includes(":") || /^(.*@)?\[.*\]$/.test(m[1]));
+  return [...port ? ["-p", m[2]] : [], "--", (port ? m[1] : target).replace(/\[(.*)\]$/, "$1")];
 }
 /** The ssh destination arguments for that machine, for a tunnel. */
 export const sshDestination = async on => sshArgs((await machine(on)).target);

@@ -132,8 +132,8 @@ Solid arrows are imports. Dotted arrows are the wake path below.
   a remote file's bytes come through `catArgv` in `paths.js`, never `hc exec`, which keeps only
   the first 8 MB a program prints and stops it within 10 minutes. `catArgv` reaches the machine
   the way `hc` does, from `hc machine ls --json`: a `via` machine's `target` is an sh line given
-  the remote `cat` as its last argument; any other `target` goes to ssh, `host:port` split into
-  `-p`. Tunnels use the same ssh parse (`sshDestination`) but need ssh's `-L`, so they don't
+  the remote `cat` as its last argument; any other `target` goes to ssh after `--`, `host:port` split into
+  `-p` and IPv6 brackets dropped. Tunnels use the same ssh parse (`sshDestination`) but need ssh's `-L`, so they don't
   work on a `via` machine. Each copy is checked against the stamped size before it takes its name.
   A download takes it with `os.link` in `download.py`, to the exact path: anything already under
   the name (a file, a folder, a link) means try `name (N).ext`, and the name is cut to fit 255
