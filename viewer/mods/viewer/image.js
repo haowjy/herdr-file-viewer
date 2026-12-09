@@ -4,7 +4,7 @@ import { Buffer } from "buffer";
 import { createHash, randomUUID } from "crypto";
 import { exists, mkdir, readFile, unlink, writeFile } from "fs/promises";
 import { exec, appHome, checking } from "herdr";
-import { dirname, normalize, expand, stamps } from "./paths.js";
+import { dirname, normalize, expand, stamps, sshTarget, catCommand } from "./paths.js";
 import { python } from "./python.js";
 
 const DIR = "data/images";
@@ -112,6 +112,14 @@ async function fill(local, write, { published = false } = {}) {
   }
 }
 
+const stampedPath = (file, on, stamp, ext = extension(file)) => cachePath(digest(JSON.stringify([on ?? null, file, stamp])), ext);
+
+/** The cache's copy of a file on another machine at that stamp, or null: a download reuses it. */
+export async function cachedCopy(file, on, stamp) {
+  const { local } = stampedPath(file, on, stamp);
+  return await exists(local) ? local : null;
+}
+
 /** Copy a binary on a cache miss; return its absolute and app-home-relative paths.
  *  stamp: the file's "size:mtime" (null: missing) when the caller already has it. */
 export async function cacheFor(file, on, { ext = extension(file), stamp } = {}) {
@@ -132,11 +140,15 @@ export async function cacheFor(file, on, { ext = extension(file), stamp } = {}) 
   }
   if (stamp === undefined) stamp = (await stamps([file], on))[0];
   if (!stamp) throw new Error("No such file");
-  const paths = cachePath(digest(JSON.stringify([on ?? null, file, stamp])), ext);
+  const paths = stampedPath(file, on, stamp, ext);
   await fill(paths.local, async tmp => {
-    const r = on
-      ? await exec("sh", ["-c", 'hc exec --on "$1" cat "$2" > "$3" && mv -- "$3" "$4"', "doc", on, file, tmp, paths.local])
-      : await exec("sh", ["-c", 'cp -- "$1" "$2" && mv -- "$2" "$3"', "doc", file, tmp, paths.local]);
+    // A video can take minutes to cross: Herdr's longest exec, not its 30 s default. The size
+    // check catches a copy cut short.
+    const fetch = on ? 'ssh -o BatchMode=yes "$1" "$2" > "$3"' : 'cp -- "$2" "$3"';
+    const r = await exec("sh", ["-c", `${fetch} || exit 1
+[ "$(wc -c < "$3" | tr -d ' ')" = "$5" ] || { echo "The file changed while it copied" >&2; exit 1; }
+mv -- "$3" "$4"`,
+      "doc", on ? await sshTarget(on) : "", on ? catCommand(file) : file, tmp, paths.local, stamp.split(":")[0]], { timeout: 600000 });
     if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file here");
   }, { published: true });
   return paths;

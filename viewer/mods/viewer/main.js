@@ -9,7 +9,7 @@
 // - notes:    the per-space scratchpad (`{notes: true}` in the sidebar, or with `overlay` in a floating window);
 // - menu:    the Files panel's right-click menu ({path, on, dir});
 // - diagram: a window to zoom and pan one Mermaid diagram ({image, w, h, title});
-// - open:    no view: open {path, on} as a click would, then close (HTML pages and PDFs);
+// - open:    no view: open {path, on} as a click would, then close (HTML pages);
 // - nothing: the open popup (`mod.open:viewer`): what the focused terminal printed;
 //            Enter opens in this tab, ⌘Enter in a new one.
 // HTML pages and localhost URLs open in the browser; on another machine through an ssh tunnel.

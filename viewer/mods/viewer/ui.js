@@ -2,7 +2,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, Input } from "gpui-base";
 import { notify } from "herdr";
-import { DOC, PAGE, IMG, PDF, tilde } from "./paths.js";
+import { DOC, PAGE, IMG, tilde } from "./paths.js";
 import { inputClipboard } from "./shortcuts.js";
 
 /** Work handed to a view by other views or by shared tasks (folder watches, a shared
@@ -43,7 +43,7 @@ export class Inbox {
 }
 
 /** Which icon in icons/ a path (or URL) gets. */
-export const iconFor = (path, dir) => dir ? "folder" : /^https?:/i.test(path) || PAGE.test(path) ? "globe" : DOC.test(path) || PDF.test(path) ? "file-text" : IMG.test(path) ? "image" : "file";
+export const iconFor = (path, dir) => dir ? "folder" : /^https?:/i.test(path) || PAGE.test(path) ? "globe" : DOC.test(path) ? "file-text" : IMG.test(path) ? "image" : "file";
 
 const FILL = { raised: "raised", strong: "solid" };
 

@@ -1,14 +1,34 @@
 // Paths on a machine: names, `~`, folder listings. `on` is a machine name from
 // `hc machine ls`, or null for this computer.
 import { exists } from "fs/promises";
-import { exec, home, watchFolder } from "herdr";
+import { exec, hc, home, watchFolder } from "herdr";
 import { python } from "./python.js";
 
 export const DOC = /\.(md|mdx|markdown)$/i;
 export const previewable = file => DOC.test(file) || /\.(csv|tsv|mmd)$/i.test(file);
 export const PAGE = /\.html?$/i;
 export const IMG = /\.(png|jpe?g|gif|webp|bmp|ico|svg)$/i;
-export const PDF = /\.pdf$/i;
+// Files no text view can show, known by name so nothing is read first: they open in another
+// app or download. A text load that finds a NUL or passes 1 MiB ends up the same way
+// (`SavedFile.notText`).
+export const EXTERNAL = new RegExp(`\\.(${[
+  "pdf", "epub", "docx?", "xlsx?", "pptx?", "od[tsp]", "pages", "numbers",
+  "mp4", "m4v", "mov", "avi", "mkv", "webm", "wmv", "flv", "mpe?g", "3gp",
+  "mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "opus", "aiff?",
+  "zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar", "dmg", "iso", "pkg", "deb", "rpm", "jar", "whl",
+  "exe", "dll", "so", "dylib", "o", "a", "class", "wasm", "pyc",
+  "sqlite3?", "db", "parquet", "arrow", "feather", "npy", "npz", "pkl", "pickle", "h5", "hdf5",
+  "pt", "pth", "onnx", "safetensors", "gguf", "ckpt",
+  "heic", "heif", "tiff?", "avif", "psd", "sketch", "fig", "ttf", "otf", "woff2?",
+].join("|")})$`, "i");
+
+/** "12.4 MiB" for a byte count. */
+export function formatSize(bytes) {
+  const units = ["bytes", "KiB", "MiB", "GiB", "TiB"];
+  let n = bytes, i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return i ? `${n.toFixed(1)} ${units[i]}` : `${n} bytes`;
+}
 
 export const basename = p => String(p || "").split("/").filter(Boolean).pop() || "/";
 export const dirname = p => { const s = String(p).replace(/\/+$/, ""); const i = s.lastIndexOf("/"); return i > 0 ? s.slice(0, i) : "/"; };
@@ -34,6 +54,16 @@ export async function homeOf(on) {
   }
   return homes.get(on);
 }
+/** That machine's ssh destination. A file's bytes and a tunnel go over ssh: `hc exec` keeps only
+ *  the first 8 MB a program prints and ends it after 60 s at most 600. */
+export async function sshTarget(on) {
+  const m = JSON.parse((await hc(["machine", "ls", "--json"])).stdout).machines.find(x => x.name === on);
+  if (!m) throw new Error(`No machine ${on}`);
+  return m.target;
+}
+/** `cat` of that file, as the command line ssh hands to the remote shell. */
+export const catCommand = file => `cat -- '${String(file).replace(/'/g, "'\\''")}'`;
+
 /** `~/x` → absolute, on that machine. */
 export async function expand(path, on) {
   return path === "~" || path.startsWith("~/") ? (await homeOf(on)) + path.slice(1) : path;

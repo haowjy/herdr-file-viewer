@@ -1,13 +1,20 @@
 // Context menus: consistent Copy -> Open -> Manage order, with Copy path always first.
-// File/folder/image popups are 3 rows (viewer-files sizes its popup up front); note popups are 4.
+// A popup's height is fixed when it opens, so each opener sizes it by the menu's row count:
+// files 4 (viewer-files and `openFileMenu` size theirs up front), folders and images 3, notes 4.
 import { svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, closeOverlay, openOverlay, appHome } from "herdr";
 import { PAGE } from "./paths.js";
-import { openAny, openDoc, openUrl } from "./pages.js";
+import { download, openAny, openDoc, openUrl } from "./pages.js";
 import { imageUrl } from "./image.js";
 import { copyPath } from "./ui.js";
 import { copyImage } from "./clipboard.js";
+
+/** The right-click menu of a file or folder in a list. */
+export function openFileMenu(path, on, dir) {
+  openOverlay({ kind: "popup", at: "pointer", width: 230, height: (dir ? 3 : 4) * 30 + 8, mod: "viewer",
+    props: { menu: { path, on, dir } } });
+}
 
 let noteMenu;
 let nextMenu = 0;
@@ -39,7 +46,7 @@ export default class Menu {
     const on = image ? image.on : menu.on;
     const { dir } = menu;
     const copy = { icon: "copy", label: "Copy path", run: cx => copyPath(cx, path) };
-    // Three rows, like the file menu: the popup's height is fixed when it opens.
+    // Three rows: the inline-image popups in viewer.js are sized for three.
     if (image) return image.url
       ? [{ icon: "copy", label: "Copy image URL", run: cx => copyPath(cx, path) },
         { icon: "copy", label: "Copy image", run: async () => {
@@ -53,12 +60,13 @@ export default class Menu {
     if (dir) return [copy,
       { icon: "split-right", label: "Open in this tab", run: () => openDoc(path, on, "split", true) },
       { icon: "folder", label: "Open in new tab", run: () => openDoc(path, on, "tab", true) }];
+    const save = { icon: "download", label: "Download", run: () => download(path, on) };
     if (PAGE.test(path)) return [copy,
       { icon: "globe", label: "Open in browser", run: cx => openAny(path, on, cx) },
-      { icon: "file-text", label: "Show source", run: () => openDoc(path, on) }];
+      { icon: "file-text", label: "Show source", run: () => openDoc(path, on) }, save];
     return [copy,
       { icon: "split-right", label: "Open in this tab", run: () => openDoc(path, on, "split") },
-      { icon: "file-text", label: "Open in new tab", run: () => openDoc(path, on, "tab") }];
+      { icon: "file-text", label: "Open in new tab", run: () => openDoc(path, on, "tab") }, save];
   }
 
   close() {

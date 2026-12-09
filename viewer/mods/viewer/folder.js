@@ -5,10 +5,11 @@
 // The owner decides what a chosen file does and draws it.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { shared, setShared, openOverlay } from "herdr";
+import { shared, setShared } from "herdr";
 import { PAGE, basename, join, dirname, normalize, expand, isFile, list, watchChildren, where } from "./paths.js";
 import { button, iconFor, searchField } from "./ui.js";
 import { pasteInto, pasteKey } from "./clipboard.js";
+import { openFileMenu } from "./menu.js";
 
 const MAX_ROWS = 500; // a folder's rows drawn, as in Herdr's Files panel
 const SHOW_HIDDEN = "viewer.showHidden"; // shared: false hides dotfiles; unset (default) shows them
@@ -143,11 +144,10 @@ export class Folder {
     return this.filtered = { entries, typed, hidden, selected, dir: this.dir, hits, rows, byName: new Map(rows.map(e => [e.name, e])) };
   }
 
-  // Same menu the Files panel uses: open here / in a tab, or copy the path.
+  // Same menu the Files panel uses: copy the path, open here or in a tab, download.
   context(path, dir, cx) {
     cx.stop_propagation();
-    openOverlay({ kind: "popup", at: "pointer", width: 230, height: 3 * 30 + 8, mod: "viewer",
-      props: { menu: { path, on: this.on, dir } } });
+    openFileMenu(path, this.on, dir);
   }
 
   row({ name, dir }, file, t) {

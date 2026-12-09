@@ -1,16 +1,18 @@
 // Herdr's Files panel, cloned so clicks open files inside the panel's viewer (`files-doc`),
-// HTML pages open in the browser, PDFs open in the system app, and right-click shows the viewer menu.
+// HTML pages open in the browser, and right-click shows the viewer menu.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, v_virtual_list, VirtualListScrollHandle, Scrollbar } from "gpui-base";
 import { spaces, panes, focused, exec, watchFolder, theme, window, layout, props, openOverlay, run } from "herdr";
 import { pasteInto, pasteKey } from "./clipboard.js";
 
-// HTML pages and PDFs go through the viewer's one-row popup; right-click opens the viewer's
-// 3-row menu (a popup needs its height up front). Everything else opens inside the panel viewer.
-const PAGE = /\.html?$/i, PDF = /\.pdf$/i;
+// HTML pages go through the viewer's one-row popup; right-click opens the viewer's menu, 4 rows
+// for a file and 3 for a folder (a popup needs its height up front; menu.js has the rows).
+// Everything else opens inside the panel viewer, which offers Open and Download for a file it
+// can't show.
+const PAGE = /\.html?$/i;
 const OPEN_PANEL = "viewer.open-panel";
 const popup = (props, rows) => openOverlay({ kind: "popup", at: "pointer", width: 230, height: rows * 30 + 8, mod: "viewer", props });
-const menu = (path, on, dir) => popup({ menu: { path, on, dir } }, 3);
+const menu = (path, on, dir) => popup({ menu: { path, on, dir } }, dir ? 3 : 4);
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -407,7 +409,7 @@ export default class Files extends View {
       if (clicks > 1) run("pane.split", { direction: "right", mod: "viewer", props: { dir: under(this.root, path), on: this.on ?? null } });
       else this.toggle(path, cx);
     } else if (clicks === 1) {
-      if (PAGE.test(path) || PDF.test(path)) popup({ open: { path: under(this.root, path), on: this.on ?? null } }, 1);
+      if (PAGE.test(path)) popup({ open: { path: under(this.root, path), on: this.on ?? null } }, 1);
       else this.openInPanel(path);
       cx.notify();
     }

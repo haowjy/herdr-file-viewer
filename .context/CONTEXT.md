@@ -18,7 +18,7 @@ each one is a contract both sides must change together:
 | Layout blocks `{mod: "viewer", props: {panel: true}}` (`files-doc`) and `{notes: true}` (`notes`) | `dock-main.json` → `PanelDoc`, `Notes` | a block id changes: `PanelDoc`, `Notes` and `viewer-tabs` look up `panel`, `panel-body`, `files-doc` and `notes` by id |
 | VM mailbox `globalThis[Symbol.for("viewer.open-panel")] = {path, on, space}` | `viewer-files` click → `PanelDoc.render` | the key or shape changes on one side. Every mod runs in one VM, so the global is shared; `PanelDoc` takes it once and deletes it, and a restart can't replay it |
 | VM global `globalThis[Symbol.for("viewer.notes-popout")]` = the Notes window's overlay id | `NotesWindow` (`notes.js`) → `viewer-tabs`' `notes` command, which closes it or opens one | the key changes on one side. The window sets it on open and deletes it on close; a restart clears it with the window |
-| `openOverlay({mod: "viewer", props})` | `viewer-files` (`menu`, `open`), `viewer-tabs` (`notes` window, key `viewer-notes`) → `main.js` dispatch | the props names in `main.js` change, or a menu's row count changes without the caller's popup height (`rows * 30 + 8`) |
+| `openOverlay({mod: "viewer", props})` | `viewer-files` (`menu`, `open`), `viewer-tabs` (`notes` window, key `viewer-notes`) → `main.js` dispatch | the props names in `main.js` change, or a menu's row count (4 for a file, 3 for a folder) changes without the caller's popup height (`rows * 30 + 8`) |
 | `tab.new` / `pane.split` with `mod: "viewer"` | `viewer-new-menu` Doc… and the `viewer-pane` header button (`{dir, on, empty: true}`), `viewer-files` folder double-click (`{dir, on}`) → `DocTab` | the props drift from `DocTab.toTab()` in `doc-tab.js` |
 | `${appHome()}/mods/viewer/paste.py` | `viewer-files/clipboard.js` → the core's paste helper | `paste.py`'s arguments or output change, or `receive.py` leaves its folder |
 | `mods/viewer/icons/file-text.svg` | `viewer-new-menu`, `viewer-pane` | the icon is renamed |
@@ -119,7 +119,16 @@ Solid arrows are imports. Dotted arrows are the wake path below.
 - **The picker** reads the focused terminal's printed paths, builds a project index only on the
   first search keystroke, and hands a chosen file to a Viewer under it through `openHere` in
   `doc-tab.js` (which posts to that Viewer's `Inbox`). Its index: [picker-index.md](state-machines/picker-index.md).
-- **Pages** (`pages.js`) open local HTML and PDFs with the system opener. A remote page goes
+- **Which view a file gets** is decided once, by name, in `paths.js` (`PAGE`, `IMG`, `EXTERNAL`):
+  a page opens in the browser, an image is drawn, an external file shows Open and Download, and
+  anything else loads as text through `SavedFile`. A text load that finds a NUL or passes 1 MiB
+  sets `SavedFile.notText` and the Viewer shows the external body; nothing else branches on
+  file kind (`viewer-files` repeats only `PAGE`, since it can't import the core).
+- **Files leave by copy** (`pages.js` `openExternal` and `download`, `image.js` `cacheFor`):
+  a remote file's bytes come over `ssh <target> cat`, never `hc exec`, which keeps only the first
+  8 MB a program prints and stops it within 10 minutes; each copy is checked against the stamped
+  size before it takes its name.
+- **Pages** (`pages.js`) open local HTML with the system opener. A remote page goes
   through that machine's page server (`server.py`) and an ssh tunnel, both Herdr terminals with
   `viewer.*` labels, so `terminals()` is the only record of what runs and every view reads the
   same state. Their lifecycle: [page-server.md](state-machines/page-server.md).
@@ -141,10 +150,11 @@ for its stdin, and the page server is a terminal started with `hc run`.
 |---|---|---|
 | The mods (QuickJS in Herdr's VM) | Mac | while Herdr runs |
 | Folder watches (`watchFolder`) | Mac, local folders only | while a view lists or shows the folder |
-| `stamps.py`, `list`, `isFile`, `notes.py`, remote save (`save.py`), paste receive (`receive.py`), image `cat` | `on` the file's machine | one call; local Notes create, search and `space.json` use `fs/promises`, and a local paste receives inside `paste.py` |
+| `stamps.py`, `list`, `isFile`, `notes.py`, remote save (`save.py`), paste receive (`receive.py`) | `on` the file's machine | one call; local Notes create, search and `space.json` use `fs/promises`, and a local paste receives inside `paste.py` |
+| A file copy (`ssh <target> cat`): remote images, Open in default app, Download | Mac, `cat` on the file's machine | one copy, on a click or a shown image; at most 10 minutes |
 | Picker `build` / `search` / `browse` (`picker.py`) | the focused terminal's machine, Mac or `on` | one call; Herdr may kill a build when the picker closes |
 | `paste.py` reading the clipboard | Mac | one paste |
-| `mmdc`, `curl` (image URLs), `open` / `xdg-open` (local files, PDFs, `mailto:`) | Mac | one call; http(s) URLs open through `cx.open_url`, mermaid.ink through `fetch` |
+| `mmdc`, `curl` (image URLs), `open` / `xdg-open` (local files, external files, `mailto:`), `open -R` (a download) | Mac | one call; http(s) URLs open through `cx.open_url`, mermaid.ink through `fetch` |
 | Page server (`server.py`, terminal `viewer-pages`) | `on` the page's machine | until stopped, or an hour without a connection |
 | Tunnel (`ssh -L`, terminal `viewer-tun-…`) | Mac, `cat` session on the machine | until stopped, or an hour without traffic (OpenSSH 9.7+) |
 
@@ -157,7 +167,7 @@ for its stdin, and the page server is a terminal started with `hc run`.
 | `appHome/data/drafts/<sha256>.json` | Mac | unsaved text of one (machine, path) with its baseline | `SavedFile`, even for remote files |
 | `appHome/data/recovered/*.md` | Mac | text kept when a reload, trash or rename replaced it; the person is notified of the path | `SavedFile` |
 | `appHome/data/saves/` | Mac | a remote save's payload while it is sent, then deleted | `SavedFile` |
-| `appHome/data/images/` | Mac | images and PDFs keyed by content (local) or by (machine, path, size, mtime); swept daily of files unused for a week | `image.js` |
+| `appHome/data/images/` | Mac | images and files opened in their app, keyed by content (local) or by (machine, path, size, mtime); swept daily of files unused for a week | `image.js` |
 | `appHome/data/mermaid/` | Mac | rendered SVGs and `puppeteer.json`; same sweep | `mermaid.js` |
 | `appHome/data/viewer/` | Mac | the mod's `localStorage`: last section read per file (200 files) | Herdr, for `viewer.js` |
 | `appHome/shared.json` | Mac | shared state: `viewer.mermaid-ink`, popout sizes, each pane's shown file, the last note per space, hidden-files toggle | Herdr, from `setShared` |
@@ -167,3 +177,4 @@ for its stdin, and the page server is a terminal started with `hc run`.
 | `~/.cache/herdr-viewer/py/<name>-<hash>.py` | the remote | the Python helpers a call runs there (`picker.py`, `notes.py`, `stamps.py`), so a call sends only its arguments; a newer build's copy replaces the older and clears temp copies a killed install left | `python.js` |
 | `~/.cache/herdr-viewer/roots` | the remote | folders the page server may hand out, emptied when it starts | `pages.js` (`ALLOW`), read by `server.py` per request |
 | `.viewer-paste-*` beside the destination | either | a paste in progress; cleared after an hour if abandoned | `paste.py` |
+| `~/Downloads/.<name>.<id>.viewer-download` | Mac | a download in progress, hard-linked to its real name when complete; cleared after an hour by the next download if abandoned | `pages.js` `download` |
