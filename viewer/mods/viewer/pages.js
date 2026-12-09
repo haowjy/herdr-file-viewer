@@ -1,5 +1,5 @@
 // Opening things: docs as Herdr tabs, pages and URLs in the browser, other files in their app
-// or into ~/Downloads.
+// or into the Downloads folder.
 //
 // Remote pages: one page server per machine, started when the person asks and stopped by
 // them or after an hour without requests; each tunnel stops after an hour without traffic.
@@ -185,7 +185,7 @@ export function openExternal(file, on, cx) {
   });
 }
 
-// Copy into ~/Downloads under a name nothing holds: the bytes go to a hidden temp name beside
+// Copy into the Downloads folder under a name nothing holds: the bytes go to a hidden temp name beside
 // it and are hard-linked to the first free `name.ext`, `name (1).ext`, … (a link never replaces
 // a file, so two downloads can't take the same name), so a killed copy leaves nothing under a
 // real name. Temp files a killed Herdr left are cleared after an hour by the next download.
@@ -206,7 +206,17 @@ printf '%s/%s' "$dir" "$name"`;
 
 const downloading = new Set();
 
-/** Copy a file into ~/Downloads on this computer and show it there. A remote file streams
+/** This computer's Downloads folder: on Linux the one the desktop names (`xdg-user-dir`, which
+ *  prints the home folder when none is set), else ~/Downloads. */
+async function downloadsDir() {
+  const fallback = `${home()}/Downloads`;
+  if (window()?.platform === "macos") return fallback;
+  const r = await exec("sh", ["-c", "command -v xdg-user-dir >/dev/null && xdg-user-dir DOWNLOAD"]).catch(() => null);
+  const dir = r?.code === 0 ? r.stdout.trim() : "";
+  return dir.startsWith("/") && dir.replace(/\/+$/, "") !== home().replace(/\/+$/, "") ? dir : fallback;
+}
+
+/** Copy a file into this computer's Downloads folder and show it there. A remote file streams
  *  straight in, unless the cache holds it at its current size and mtime. */
 export function download(file, on, cx) {
   const key = JSON.stringify([on ?? null, file]), name = basename(file);
@@ -219,7 +229,8 @@ export function download(file, on, cx) {
       const cached = on ? await cachedCopy(file, on, stamp) : null;
       if (on && !cached) notify({ title: "Downloading", body: `${on}:${file}`, timeout: 4000 });
       const dot = name.lastIndexOf("."), ext = dot > 0 ? name.slice(dot) : "";
-      const r = await exec("sh", ["-c", DOWNLOAD, "download", `${home()}/Downloads`, name.slice(0, name.length - ext.length), ext,
+      const dir = await downloadsDir();
+      const r = await exec("sh", ["-c", DOWNLOAD, "download", dir, name.slice(0, name.length - ext.length), ext,
         `.${randomUUID()}.viewer-download`, stamp.split(":")[0], ...await catArgv(cached ?? file, cached ? null : on)],
       { timeout: 600000 });
       if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file");
@@ -227,7 +238,7 @@ export function download(file, on, cx) {
       notify({ title: "Downloaded", body: saved, level: "success", timeout: 4000 });
       // Show it among the other downloads: Finder selects it; elsewhere, open the folder.
       if (window()?.platform === "macos") await exec("open", ["-R", saved]);
-      else await openInSystem(`${home()}/Downloads`);
+      else await openInSystem(dir);
     } catch (e) {
       notify({ title: "Could not download", body: `${name}: ${e.message ?? e}`, level: "error" });
     } finally { downloading.delete(key); }

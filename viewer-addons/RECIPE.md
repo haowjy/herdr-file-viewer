@@ -1,6 +1,6 @@
 # Viewer addons
 
-Four small clones of Herdr's own panels, plus a cloned layout that uses them. They give the file viewer entry points: clicking a text file or image opens it inside the Files panel, right-clicking offers a viewer menu, and the tab bar's `+` menu gains a **Doc…** row that opens a blank viewer, and hovering a pane shows a viewer button that opens a blank viewer beside it. The core `viewer/` piece must be installed; these addons are optional.
+Four small clones of Herdr's own panels, plus a cloned layout that uses them. They give the file viewer entry points: clicking a text file or image opens it inside the Files panel, right-clicking offers a viewer menu, and the tab bar's `+` menu gains a **Doc…** row that opens a blank viewer, and hovering a pane shows a viewer button that opens a blank viewer beside it. The core `viewer/` piece must be installed; these addons are optional. Like the core, they run on macOS and Linux only; Windows is not supported.
 
 ![Viewer addons](preview.png)
 

@@ -539,7 +539,7 @@ export default class Viewer {
       .children(leading).child(title)
       .when(this.canSwitch, el => el.child(this.modeSwitch(t)))
       .child(div().flex_1())
-      .when(Boolean(this.visit), el => el.child(this.downloadButton(this.visit, "viewer-download", { icon: "download", tip: "Download to ~/Downloads" }, t)))
+      .when(Boolean(this.visit), el => el.child(this.downloadButton(this.visit, "viewer-download", { icon: "download", tip: "Download to this computer" }, t)))
       .when(Boolean(this.visit?.on), el => el.child(button("viewer-reload",
         { icon: "refresh-cw", tip: `Reload from ${this.visit.on}` }, cx => this.checkRemote(cx, 0), t)))
       .children(trailing);
