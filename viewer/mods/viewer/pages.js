@@ -14,10 +14,10 @@
 // labelled viewer.kind (server | tunnel), viewer.machine, viewer.port (the port on that machine) and,
 // on tunnels, viewer.local (the port on this Mac) and viewer.host (the far end), so `terminals()` is the one record of what
 // runs. A localhost link an agent printed gets a tunnel only. Nothing listens beyond 127.0.0.1.
-import { exec, hc, home, run, notify, spaces, terminals, window } from "herdr";
-import { PAGE, basename, catArgv, sshDestination, stamps, unowned } from "./paths.js";
-import { cacheFor, cachedCopy } from "./image.js";
-import { python, pythonSource } from "./python.js";
+import { exec, hc, run, notify, spaces, terminals, window } from "herdr";
+import { PAGE, basename, catArgv, sshDestination } from "./paths.js";
+import { cacheNaming } from "./image.js";
+import { HERE, python, pythonSource } from "./python.js";
 
 const ROOTS = ".cache/herdr-viewer/roots"; // under that machine's home: the folders the server may hand out
 const IDLE = 3600; // seconds without traffic before a page server or tunnel stops itself
@@ -43,7 +43,7 @@ export function openDoc(path, on, place = "split", dir = false, { line, pane } =
 /** What this mod runs, live: { kind, address, on, port (on that machine), local (a tunnel's port here) }.
  *  Call it in render: `terminals()` re-renders the view when terminals change. */
 export function served() {
-  return terminals().filter(t => t.state === "live" && t.labels?.["viewer.kind"]).map(t => ({
+  return terminals().filter(t => t.state === "live" && /^(server|tunnel)$/.test(t.labels?.["viewer.kind"])).map(t => ({
     kind: t.labels["viewer.kind"], address: t.address, on: t.labels["viewer.machine"],
     port: Number(t.labels["viewer.port"]) || null, local: Number(t.labels["viewer.local"]) || null,
     host: t.labels["viewer.host"] ?? "127.0.0.1" }));
@@ -162,66 +162,37 @@ export async function openUrl(url, on, cx) {
   } catch (e) { notify({ title: "Could not open", body: `${url}: ${e.message ?? e}`, level: "error" }); }
 }
 
-// Download and Open copy bytes on a click, for as long as that takes: they run in a task no
-// view owns, so closing the menu, popout or tab that started one doesn't cut it off.
+// Download and Open copy bytes for as long as that takes, after the menu, popout or tab that
+// asked may be gone. A view's host calls end with it, so each runs as one detached terminal on
+// this computer (fetch.py, labelled viewer.kind download or open), which also shows the result
+// and reports a failure itself. The click only starts it.
+async function fetchFile(mode, file, on) {
+  const { key, dir, ext } = cacheNaming(file, on);
+  await start(["--label", `viewer.kind=${mode === "save" ? "download" : "open"}`, "--label", `viewer.machine=${on ?? ""}`,
+    "--label", `viewer.path=${file}`, "--", "python3", `${HERE}/fetch.py`, mode, on ?? "", file, key, dir, ext,
+    ...await catArgv(file, on)]);
+}
 
 /** Open a file in its system app, like a page in the browser. A remote file is copied into
  *  this computer's cache first, since the system app can't read another machine's disk. */
-export function openExternal(file, on, cx) {
-  unowned(cx, async () => {
-    try {
-      let at = file;
-      if (on) {
-        const [stamp] = await stamps([file], on);
-        if (!stamp) throw new Error("No such file");
-        if (!await cachedCopy(file, on, stamp)) notify({ title: "Downloading", body: `${on}:${file}`, timeout: 4000 });
-        at = (await cacheFor(file, on, { stamp, shared: true })).local;
-      }
-      await openInSystem(at);
-    } catch (e) {
-      notify({ title: "Could not open", body: `${file}: ${e.message ?? e}`, level: "error" });
-    }
-  });
+export async function openExternal(file, on) {
+  try {
+    if (!on) return await openInSystem(file);
+    notify({ title: "Opening", body: `${on}:${file}`, timeout: 4000 });
+    await fetchFile("open", file, on);
+  } catch (e) {
+    notify({ title: "Could not open", body: `${file}: ${e.message ?? e}`, level: "error" });
+  }
 }
 
-const downloading = new Set();
-
-/** This computer's Downloads folder: on Linux the one the desktop names (`xdg-user-dir`, which
- *  prints the home folder when none is set), else ~/Downloads. */
-async function downloadsDir() {
-  const fallback = `${home()}/Downloads`;
-  if (window()?.platform === "macos") return fallback;
-  const r = await exec("sh", ["-c", "command -v xdg-user-dir >/dev/null && xdg-user-dir DOWNLOAD"]).catch(() => null);
-  const dir = r?.code === 0 ? r.stdout.trim() : "";
-  return dir.startsWith("/") && dir.replace(/\/+$/, "") !== home().replace(/\/+$/, "") ? dir : fallback;
-}
-
-/** Copy a file into this computer's Downloads folder and show it there. A remote file streams
- *  straight in, unless the cache holds it at its current size and mtime. */
-export function download(file, on, cx) {
-  const key = JSON.stringify([on ?? null, file]), name = basename(file);
-  if (downloading.has(key)) return;
-  downloading.add(key);
-  unowned(cx, async () => {
-    try {
-      const stamp = (await stamps([file], on))[0];
-      if (!stamp) throw new Error("No such file");
-      const cached = on ? await cachedCopy(file, on, stamp) : null;
-      if (on && !cached) notify({ title: "Downloading", body: `${on}:${file}`, timeout: 4000 });
-      // Into the Downloads folder under a name nothing holds, never half-written: download.py.
-      const dir = await downloadsDir();
-      const r = await python("download.py", [dir, name, stamp.split(":")[0],
-        ...await catArgv(cached ?? file, cached ? null : on)], { timeout: 600000 });
-      if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file");
-      const saved = r.stdout;
-      notify({ title: "Downloaded", body: saved, level: "success", timeout: 4000 });
-      // Show it among the other downloads: Finder selects it; elsewhere, open the folder.
-      if (window()?.platform === "macos") await exec("open", ["-R", saved]);
-      else await openInSystem(dir);
-    } catch (e) {
-      notify({ title: "Could not download", body: `${name}: ${e.message ?? e}`, level: "error" });
-    } finally { downloading.delete(key); }
-  });
+/** Copy a file into this computer's Downloads folder and show it there. */
+export async function download(file, on) {
+  try {
+    notify({ title: "Downloading", body: on ? `${on}:${file}` : file, timeout: 4000 });
+    await fetchFile("save", file, on);
+  } catch (e) {
+    notify({ title: "Could not download", body: `${basename(file)}: ${e.message ?? e}`, level: "error" });
+  }
 }
 
 /** A page in the browser: from disk on this computer; through the machine's page server elsewhere.

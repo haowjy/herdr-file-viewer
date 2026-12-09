@@ -97,45 +97,34 @@ const ensureDir = () => dirReady ??= mkdir(`${appHome()}/${DIR}`, { recursive: t
 
 // Write to a temp name, then publish under `local` with one rename (fs/promises has none,
 // so it costs a process). A writer that already runs one can publish too: `published`.
-// A fill runs in its caller's task, so a preview's fetch stops with its view. One an Open
-// starts (`shared`: its caller runs in a task no view owns) is recorded while it runs, and any
-// later fill of the same path waits on it instead of copying again. Only those are recorded:
-// waiting on a view's fill would hang once that view closes and cancels it.
-const filling = new Map();
-async function fill(local, write, { published = false, shared = false } = {}) {
-  const running = filling.get(local);
-  if (running) return running;
-  const work = (async () => {
-    if (await exists(local)) return;
-    await ensureDir();
-    const tmp = `${local}.${randomUUID()}`;
-    try {
-      await write(tmp);
-      if (published) return;
-      const r = await exec("mv", ["--", tmp, local]);
-      if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not cache the file");
-    } catch (error) {
-      await unlink(tmp).catch(() => {});
-      throw error;
-    }
-  })();
-  if (!shared) return work;
-  filling.set(local, work);
-  return work.finally(() => filling.delete(local));
+// A fill runs in its caller's task: a closed view stops waiting on it, though a copy process
+// already running finishes into the cache.
+async function fill(local, write, { published = false } = {}) {
+  if (await exists(local)) return;
+  await ensureDir();
+  const tmp = `${local}.${randomUUID()}`;
+  try {
+    await write(tmp);
+    if (published) return;
+    const r = await exec("mv", ["--", tmp, local]);
+    if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not cache the file");
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
+  }
 }
 
+// A copy of a file on another machine is named by the file and its stamp ("size:mtime_ns").
+// fetch.py (Download and Open) names its copies the same way, so they share them.
 const stampedPath = (file, on, stamp, ext = extension(file)) => cachePath(digest(JSON.stringify([on ?? null, file, stamp])), ext);
 
-/** The cache's copy of a file on another machine at that stamp, or null: a download reuses it. */
-export async function cachedCopy(file, on, stamp) {
-  const { local } = stampedPath(file, on, stamp);
-  return await exists(local) ? local : null;
-}
+/** How fetch.py names this file's cache copies: the key it appends the stamp to, the cache
+ *  folder and the extension. */
+export const cacheNaming = (file, on) => ({ key: JSON.stringify([on ?? null, file]), dir: `${appHome()}/${DIR}`, ext: extension(file) });
 
 /** Copy a binary on a cache miss; return its absolute and app-home-relative paths.
- *  stamp: the file's "size:mtime" (null: missing) when the caller already has it.
- *  shared: the caller runs in a task no view owns, so others may wait on its copy (see fill). */
-export async function cacheFor(file, on, { ext = extension(file), stamp, shared } = {}) {
+ *  stamp: the file's "size:mtime" (null: missing) when the caller already has it. */
+export async function cacheFor(file, on, { ext = extension(file), stamp } = {}) {
   sweepCache(DIR);
   if (!on) {
     let bytes;
@@ -147,7 +136,7 @@ export async function cacheFor(file, on, { ext = extension(file), stamp, shared 
     }
     if (bytes) {
       const paths = cachePath(digest(bytes), ext);
-      await fill(paths.local, tmp => writeFile(tmp, bytes), { shared });
+      await fill(paths.local, tmp => writeFile(tmp, bytes));
       return { ...paths, bytes };
     }
   }
@@ -162,7 +151,7 @@ export async function cacheFor(file, on, { ext = extension(file), stamp, shared 
 [ "$(wc -c < "$tmp" | tr -d ' ')" = "$size" ] || { echo "The file changed while it copied" >&2; exit 1; }
 mv -- "$tmp" "$dest"`, "doc", tmp, paths.local, stamp.split(":")[0], ...await catArgv(file, on)], { timeout: 600000 });
     if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file here");
-  }, { published: true, shared });
+  }, { published: true });
   return paths;
 }
 

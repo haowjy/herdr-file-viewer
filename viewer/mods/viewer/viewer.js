@@ -546,7 +546,7 @@ export default class Viewer {
   }
 
   downloadButton({ file, on }, id, look, t) {
-    return button(id, look, cx => download(file, on, cx), t);
+    return button(id, look, () => download(file, on), t);
   }
 
   // A file no text view can show: by name (EXTERNAL), or a text load that found a NUL or
@@ -559,7 +559,7 @@ export default class Viewer {
       .child(div().max_w_full().truncate().font_medium().text_color(t.foreground).child(basename(file)))
       .child(h_flex().gap(12).text_size(12).text_color(t.dim).children(facts.map(f => div().child(f))))
       .child(h_flex().pt(8).gap(8)
-        .child(button("viewer-open-external", { label: "Open in default app", look: "raised" }, cx => openExternal(file, on, cx), t))
+        .child(button("viewer-open-external", { label: "Open in default app", look: "raised" }, () => openExternal(file, on), t))
         .child(this.downloadButton(visit, "viewer-download-body", { label: "Download", look: "raised" }, t)));
   }
 

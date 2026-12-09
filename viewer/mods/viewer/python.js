@@ -2,7 +2,7 @@
 import { createHash } from "crypto";
 import { appHome, exec, readTextFile } from "herdr";
 
-const HERE = `${appHome()}/mods/viewer`;
+export const HERE = `${appHome()}/mods/viewer`;
 const HASH = 12;
 const sources = new Map();
 
