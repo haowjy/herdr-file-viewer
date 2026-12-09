@@ -79,8 +79,7 @@ function batchNotify(cx, current, fn, ms = 200) {
 export default class Viewer {
   init(host, cx) {
     this.host = host;
-    this.cx = cx;
-    this.inbox = host.inbox ?? new Inbox(cx);
+    this.inbox = host.inbox ?? new Inbox();
     this.focus = cx.focus_handle();
     bindShortcuts(cx);
   }
@@ -181,7 +180,7 @@ export default class Viewer {
           this.images(visit, cx, true);
         });
       }
-    }, this.cx);
+    }, this.inbox);
   }
 
   remember(visit) {

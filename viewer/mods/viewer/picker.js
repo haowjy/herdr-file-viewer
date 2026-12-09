@@ -144,8 +144,14 @@ export default class Picker {
     this.input.on("submit", (_e, cx) => this.choose(this.results[this.at], "enter", cx));
     this.input.focus();
     this.handle = cx.focus_handle();
-    if (checking()) return;
+    this.folders = [...new Set([cwd,
+      ...spaces().filter(s => (s.machine ?? null) === this.on).map(s => s.folder)])].filter(Boolean);
+    this.cwd = cwd;
+  }
 
+  start(cx) {
+    const { terminal, cwd } = this;
+    if (checking()) return;
     if (terminal) cx.spawn(async cx => {
       try {
         const matches = await candidates(await printedLines(terminal, cx), cx);
@@ -173,9 +179,6 @@ export default class Picker {
       }
       if (!this.closed && !this.pathQuery(this.filter)) this.refresh(cx);
     });
-
-    this.folders = [...new Set([cwd,
-      ...spaces().filter(s => (s.machine ?? null) === this.on).map(s => s.folder)])].filter(Boolean);
   }
 
   // The index costs a walk of every root on that machine: build it only for a search, not for

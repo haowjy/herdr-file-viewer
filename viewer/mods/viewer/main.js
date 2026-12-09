@@ -26,15 +26,15 @@ import { openAny } from "./pages.js";
 import { noticeFocus } from "./viewer.js";
 
 export default class Doc extends View {
+  // A view only sets itself up in init and starts its work (`start`) from its first render.
+  // Herdr can run init inside another view's call (a menu click opening a tab), and host calls
+  // belong to the view whose call made them: work started there would end when that view
+  // closes (see .context/CONTEXT.md, "Whose host calls").
   init(_p, cx) {
     const p = props() ?? {}; // the root reads its props; nested views get them from here
     // Close after opening: a remote page may wait on its tunnel, and a closed popup's work may stop.
     if (p.open) {
-      this.opening = p.open.path;
-      cx.spawn(async cx => {
-        await openAny(p.open.path, p.open.on, cx);
-        if (p.overlay) closeOverlay(p.overlay);
-      });
+      this.opening = p.open;
       return;
     }
     const Mode = p.notes ? (p.overlay ? NotesWindow : Notes)
@@ -47,11 +47,23 @@ export default class Doc extends View {
   async close(cx) {
     if (this.view?.close) await this.view.close(cx);
   }
+  start(cx) {
+    const p = props() ?? {};
+    if (!this.opening) return this.view.start?.(cx);
+    cx.spawn(async cx => {
+      await openAny(this.opening.path, this.opening.on, cx);
+      if (p.overlay) closeOverlay(p.overlay);
+    });
+  }
   render(cx) {
     noticeFocus();
+    if (!this.started) {
+      this.started = true;
+      cx.timer.after(0, cx => this.start(cx));
+    }
     if (this.view) return this.view.render(cx);
     const t = theme(); // the open popup, while a remote page's tunnel comes up
     return div().size_full().px(10).flex().items_center().bg(t.popover).text_size(12).text_color(t.dim).truncate()
-      .child(`Opening ${this.opening.split("/").pop()}…`);
+      .child(`Opening ${this.opening.path.split("/").pop()}…`);
   }
 }

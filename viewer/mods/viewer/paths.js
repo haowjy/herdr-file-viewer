@@ -138,13 +138,13 @@ async function closeAncestor(dir) {
   return null;
 }
 
-async function watchFrom(entry, cx) {
+async function watchFrom(entry, run, catchUp, cx) {
   const { dir, listeners } = entry;
-  const live = () => watches.get(dir) === entry;
+  const live = () => watches.get(dir) === entry && entry.run === run;
   const publish = paths => {
     let entries;
     const listing = () => entries ??= list(dir, null);
-    for (const listener of listeners) listener(paths, listing);
+    for (const listener of listeners.keys()) listener(paths, listing);
   };
   // One pending watch on `folder`; [] when it was rejected or cancelled.
   const once = async folder => {
@@ -172,7 +172,6 @@ async function watchFrom(entry, cx) {
     if (!real) return changed;
     return changed.map(c => c === real ? dir : c.startsWith(`${real}/`) ? dir + c.slice(real.length) : c);
   };
-  let catchUp = false;
   while (live()) {
     if (catchUp) publish([dir]);
     let changed = [];
@@ -200,33 +199,48 @@ async function watchFrom(entry, cx) {
   }
 }
 
-/** work(cx), in a task no view owns: closing the view or popup that asked doesn't stop it, and
- *  its promise settles (a cancelled task's stays pending for ever). */
-export function unowned(cx, work) {
-  return new Promise((resolve, reject) => cx.timer.after(0, cx => cx.spawn(async cx => {
-    try { resolve(await work(cx)); } catch (e) { reject(e); }
-  }), { owner: null }));
+// The watch runs as host calls of one listening view, started from that view's own render
+// through its Inbox: host calls end with the view whose call made them. When that view stops
+// listening, whichever remaining listener renders first takes the watch over, and every
+// listener relists (a listing the old watch started may never finish).
+function runWatch(entry, inboxes, catchUp) {
+  const run = ++entry.run;
+  entry.runner = null;
+  for (const inbox of inboxes) inbox.post(`watch ${entry.dir}`, cx => {
+    if (watches.get(entry.dir) !== entry || entry.run !== run || entry.runner) return;
+    entry.runner = inbox;
+    cx.spawn(cx => watchFrom(entry, run, catchUp, cx));
+  });
+}
+
+function stopWatch(entry) {
+  if (!entry.watch) return;
+  pendingWatches.delete(entry.watch);
+  entry.watch.cancel();
+  entry.watch = null;
 }
 
 /** Calls act(paths, listing) when the folder or one of its direct children changes; listing()
- *  lists the folder once for every listener. One watch per folder serves every view, in a task
- *  no view owns, so closing the view that started it leaves the others watching. act runs in
- *  that task: it hands view work to the view's Inbox. */
-export function watchChildren(dir, act, cx) {
+ *  lists the folder once for every listener. One watch per folder serves every view. act runs
+ *  in the watch's task: it hands view work to the view's Inbox, the one passed here. */
+export function watchChildren(dir, act, inbox) {
   let entry = watches.get(dir);
-  if (entry) entry.listeners.add(act);
+  if (entry) entry.listeners.set(act, inbox);
   else {
-    watches.set(dir, entry = { dir, listeners: new Set([act]), watch: null });
-    // Host calls belong to the view whose call made them; start from an owner-less timer.
-    cx.timer.after(0, cx => cx.spawn(cx => watchFrom(entry, cx)), { owner: null });
+    watches.set(dir, entry = { dir, listeners: new Map([[act, inbox]]), watch: null, run: 0, runner: null });
+    runWatch(entry, [inbox], false);
   }
   return { cancel() {
-    if (!entry.listeners.delete(act) || entry.listeners.size) return;
-    watches.delete(dir);
-    if (entry.watch) {
-      pendingWatches.delete(entry.watch);
-      entry.watch.cancel();
-      entry.watch = null;
+    if (!entry.listeners.delete(act) || watches.get(dir) !== entry) return;
+    if (!entry.listeners.size) {
+      watches.delete(dir);
+      stopWatch(entry);
+      return;
     }
+    const inboxes = new Set(entry.listeners.values());
+    if (entry.runner && inboxes.has(entry.runner)) return;
+    // The view running the watch (or the one asked to start it) is gone.
+    stopWatch(entry);
+    runWatch(entry, inboxes, true);
   } };
 }

@@ -81,6 +81,11 @@ export default class DocTab {
         if (readme) this.show(join(this.folder.dir, readme.name), cx);
       },
     }, cx);
+    this.p = p;
+  }
+
+  start(cx) {
+    const p = this.p;
     if (p.file) this.show(this.launch.file, cx, { line: p.line });
     else {
       this.sidebar = true;

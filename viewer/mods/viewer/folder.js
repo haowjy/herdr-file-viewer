@@ -22,7 +22,7 @@ export class Folder {
   /** open(path, cx): a file was chosen. listed(entries, cx): after each fresh listing.
    *  inbox: the owner's Inbox, where a watch hands its relists. */
   constructor(on, { open, listed, inbox }, cx) {
-    this.on = on; this.open = open; this.listed = listed; this.inbox = inbox; this.cx = cx;
+    this.on = on; this.open = open; this.listed = listed; this.inbox = inbox;
     this.focus = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
     this.dir = null; this.entries = null; this.error = null; this.watch = null; this.browseId = 0; this.goId = 0;
@@ -49,10 +49,11 @@ export class Folder {
     this.watch?.cancel();
     this.watch = this.on ? null : watchChildren(dir, (_changed, listOnce) => {
       // Start the shared listing here, in the watch's task: a view that starts it and closes
-      // would leave the other views waiting on it.
+      // would leave the other views waiting on it. If the watch's own view closes first,
+      // another view takes the watch over and every view relists.
       const listing = listOnce();
       this.inbox.post("relist", cx => this.relist(cx, listing));
-    }, this.cx);
+    }, this.inbox);
     cx.spawn(cx => this.relist(cx));
   }
 

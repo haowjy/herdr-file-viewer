@@ -21,6 +21,11 @@ export default class DocWindow {
       current: () => true,
       remoteVisible: () => true,
     }, cx);
+    this.p = p;
+  }
+
+  start(cx) {
+    const p = this.p;
     if (p.file) this.doc.show(p.file, cx, { on: p.on ?? null, mode: p.mode ?? null, focus: true });
   }
 
