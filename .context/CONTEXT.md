@@ -93,16 +93,11 @@ Solid arrows are imports. Dotted arrows are the wake path below.
   `SavedFile.rename` and `SavedFile.trash` so open views follow the file. Its states:
   [saved-file.md](state-machines/saved-file.md).
 - **The wake path.** A folder watch (`watchChildren` in `paths.js`) and a buffer change
-  (`SavedFile` telling its views) run in tasks no view owns, so closing one view never stops
-  another's. So do Download and Open (`unowned` in `paths.js`), which the person asked for and
-  which should finish after the view goes; an automatic image preview's fetch stays in its
-  view's task and stops with it. The image cache shares only an Open's copy by path while it
-  runs: a task Herdr cancels leaves its promise pending for ever, so waiting on a view's copy
-  would hang once that view closed. They never redraw a view directly: they `post` work to that view's `Inbox`
-  (`ui.js`), which rings it, and the view runs the work from its own next render. A hidden
-  view doesn't render, so it catches up when shown and costs nothing until then. New
+  (`SavedFile` telling its views) never redraw a view directly: they `post` work to that view's
+  `Inbox` (`ui.js`), which rings it, and the view runs the work from its own next render. A
+  hidden view doesn't render, so it catches up when shown and costs nothing until then. New
   cross-view work goes through an `Inbox`; a retained `cx` from another view redraws the
-  wrong view and dies with it.
+  wrong view and dies with it. Which view's calls the shared work runs as: [Whose host calls](#whose-host-calls).
 - **One watch per folder** serves every view (`watchChildren`), within a budget of 48 of
   Herdr's 64 watch slots; folders over budget are re-checked every 10 seconds instead. A folder
   that doesn't exist yet (a space's Notes before its first note) is waited for with a watch on
@@ -128,14 +123,14 @@ Solid arrows are imports. Dotted arrows are the wake path below.
   anything else loads as text through `SavedFile`. A text load that finds a NUL or passes 1 MiB
   sets `SavedFile.notText` and the Viewer shows the external body; nothing else branches on
   file kind (`viewer-files` repeats only `PAGE`, since it can't import the core).
-- **Files leave by copy** (`pages.js` `openExternal` and `download`, `image.js` `cacheFor`):
+- **Files leave by copy** (`fetch.py` for Download and Open, `image.js` `cacheFor` for previews):
   a remote file's bytes come through `catArgv` in `paths.js`, never `hc exec`, which keeps only
   the first 8 MB a program prints and stops it within 10 minutes. `catArgv` reaches the machine
   the way `hc` does, from `hc machine ls --json`: a `via` machine's `target` is an sh line given
   the remote `cat` as its last argument; any other `target` goes to ssh after `--`, `host:port` split into
   `-p` and IPv6 brackets dropped. Tunnels use the same ssh parse (`sshDestination`) but need ssh's `-L`, so they don't
   work on a `via` machine. Each copy is checked against the stamped size before it takes its name.
-  A download takes it with `os.link` in `download.py`, to the exact path: anything already under
+  A download takes it with `os.link` in `fetch.py`, to the exact path: anything already under
   the name (a file, a folder, a link) means try `name (N).ext`, and the name is cut to fit 255
   bytes. `ln` would write inside a folder of that name and report success. `receive.py` (paste)
   publishes the same way but names copies `name-2.ext`, its own staging and no length cut.
@@ -143,6 +138,50 @@ Solid arrows are imports. Dotted arrows are the wake path below.
   through that machine's page server (`server.py`) and an ssh tunnel, both Herdr terminals with
   `viewer.*` labels, so `terminals()` is the only record of what runs and every view reads the
   same state. Their lifecycle: [page-server.md](state-machines/page-server.md).
+
+## Whose host calls
+
+Every host call (`exec`, `hc`, `readTextFile`, `watchFolder`, `fs`, `cx.sleep`, a timer)
+belongs to the mod copy whose call started the task making it, whatever its `owner`. When that
+copy closes, its pending calls never settle: the awaiting code stops there for ever, its
+`finally` never runs, and anything else awaiting the same promise stops too. `owner: null` keeps
+a task from being cancelled; it does not move its calls to another copy. A menu popup closes as
+soon as its row runs, a tab or popout when the person closes it, so this bites at once. Live run
+of 9 Dec 2026: Download from the right-click menu started its `stamps` call on the remote and
+never got the answer; an owner-less task the popup started never woke from its own
+`cx.sleep(2000)`; a tab opened from the menu hung on "Loading…" at its first `exec`, while the
+same tab opened by `herdr-app do tab.new` loaded at once.
+
+So:
+
+- **A view does its first work from its own render.** Herdr runs `init` inside the call that
+  created the view (the menu click that ran `tab.new`), so `init` only builds state; the root
+  view (`main.js`) calls the view's `start(cx)` from a timer its first render starts. The
+  `Inbox` takes the context it keeps the same way, from its first `run` in render.
+- **Work that must outlive its view is a detached process.** Download and Open run as one
+  terminal on this computer each (`fetch.py`, started with `hc run --bg --no-parent --rm` and
+  labelled `viewer.kind` `download` or `open`, `viewer.machine`, `viewer.path`), which stats the
+  file, copies it, reveals or opens it, and reports a failure with a system notification (macOS
+  `osascript`, Linux `notify-send` when present), since no view may be left to show it. The
+  click shows a toast and starts the process; the menu waits for the start, then closes. One run
+  per file is a lock file the process takes (a second Download exits, a second Open waits for the
+  first's copy), not state in the mod, so it also holds across a mod reload. A preview's fetch
+  stays in its view: closing it abandons the wait, and a copy already running still finishes
+  into the cache (its shell renames it there), where the next view finds it.
+- **Shared work moves when its view goes.** The one folder watch per folder runs as calls of
+  one listening view, started through that view's `Inbox`. When that view stops listening,
+  every remaining listener's `Inbox` is asked to start it again, the first to render takes it,
+  and every listener relists (a listing the old watch started may never finish).
+- **A module-level cache holds settled values only** (`pythonSource`, the cache folders being
+  made, `findCli`): a promise another view started may never settle, so nothing caches one for
+  others to await. Two views asking at the same moment both do the work; that costs a duplicate
+  `mkdir` or lookup, not a hang.
+- **Open: `SavedFile`'s queue breaks this rule.** It chains each operation on the one before,
+  and each runs as calls of the view that asked. A view closing mid-operation (a remote save from
+  `close`, which Herdr cuts off after 250 ms) would leave that file's queue, and every later
+  load or save of it, stuck until the mod reloads. Read from the code, not yet reproduced; the
+  fix (the queue learning which view each operation belongs to, and moving on when it closes)
+  is a change of its own.
 
 ## What runs where
 
@@ -162,10 +201,11 @@ for its stdin, and the page server is a terminal started with `hc run`.
 | The mods (QuickJS in Herdr's VM) | Mac | while Herdr runs |
 | Folder watches (`watchFolder`) | Mac, local folders only | while a view lists or shows the folder |
 | `stamps.py`, `list`, `isFile`, `notes.py`, remote save (`save.py`), paste receive (`receive.py`) | `on` the file's machine | one call; local Notes create, search and `space.json` use `fs/promises`, and a local paste receives inside `paste.py` |
-| A file copy (`catArgv`: ssh or the machine's `--via` line, then `cat`): remote images, Open in default app, Download | Mac, `cat` on the file's machine | one copy, on a click or a shown image; at most 10 minutes |
+| A file copy (`catArgv`: ssh or the machine's `--via` line, then `cat`): remote images | Mac, `cat` on the file's machine | one copy, for a shown image; at most 10 minutes. Closing the view doesn't stop a copy already running: it lands in the cache |
+| Download, Open in default app (`fetch.py`, a terminal labelled `viewer.kind=download` / `open`) | Mac; its stat (`hc exec`) and `cat` on the file's machine | one click, until the copy ends: no time limit, and closing the view doesn't stop it |
 | Picker `build` / `search` / `browse` (`picker.py`) | the focused terminal's machine, Mac or `on` | one call; Herdr may kill a build when the picker closes |
 | `paste.py` reading the clipboard | Mac | one paste |
-| `mmdc`, `curl` (image URLs), `open` / `xdg-open` (local files, external files, `mailto:`), `open -R` (a download) | Mac | one call; http(s) URLs open through `cx.open_url`, mermaid.ink through `fetch` |
+| `mmdc`, `curl` (image URLs), `open` / `xdg-open` (local files, external files, `mailto:`) | Mac | one call; http(s) URLs open through `cx.open_url`, mermaid.ink through `fetch` |
 | Page server (`server.py`, terminal `viewer-pages`) | `on` the page's machine | until stopped, or an hour without a connection |
 | Tunnel (`ssh -L`, terminal `viewer-tun-…`) | Mac, `cat` session on the machine | until stopped, or an hour without traffic (OpenSSH 9.7+) |
 
@@ -178,7 +218,7 @@ for its stdin, and the page server is a terminal started with `hc run`.
 | `appHome/data/drafts/<sha256>.json` | Mac | unsaved text of one (machine, path) with its baseline | `SavedFile`, even for remote files |
 | `appHome/data/recovered/*.md` | Mac | text kept when a reload, trash or rename replaced it; the person is notified of the path | `SavedFile` |
 | `appHome/data/saves/` | Mac | a remote save's payload while it is sent, then deleted | `SavedFile` |
-| `appHome/data/images/` | Mac | images and files opened in their app, keyed by content (local) or by (machine, path, size, mtime); swept daily of files unused for a week | `image.js` |
+| `appHome/data/images/` | Mac | images and files opened in their app, keyed by content (a local file up to 64 MiB) or by (machine, path, size, mtime); swept daily of files unused for a week. `<copy>.lock` while an Open copies it | `image.js`, `fetch.py` (same names) |
 | `appHome/data/mermaid/` | Mac | rendered SVGs and `puppeteer.json`; same sweep | `mermaid.js` |
 | `appHome/data/viewer/` | Mac | the mod's `localStorage`: last section read per file (200 files) | Herdr, for `viewer.js` |
 | `appHome/shared.json` | Mac | shared state: `viewer.mermaid-ink`, popout sizes, each pane's shown file, the last note per space, hidden-files toggle | Herdr, from `setShared` |
@@ -188,4 +228,4 @@ for its stdin, and the page server is a terminal started with `hc run`.
 | `~/.cache/herdr-viewer/py/<name>-<hash>.py` | the remote | the Python helpers a call runs there (`picker.py`, `notes.py`, `stamps.py`), so a call sends only its arguments; a newer build's copy replaces the older and clears temp copies a killed install left | `python.js` |
 | `~/.cache/herdr-viewer/roots` | the remote | folders the page server may hand out, emptied when it starts | `pages.js` (`ALLOW`), read by `server.py` per request |
 | `.viewer-paste-*` beside the destination | either | a paste in progress; cleared after an hour if abandoned. The sweep (`receive.py`) removes any `.viewer-paste-*` folder over an hour old in the folder pasted into, so a person's own folder with that prefix would go too. Left as is: these folders come only from the paste's own random `mktemp`/`TemporaryDirectory` names and nothing else creates that prefix, while a fixed staging folder like the downloads' would leave a hidden folder in every folder pasted into | `paste.py`, `receive.py` |
-| `<Downloads>/.herdr-viewer-downloads/<uuid>` (macOS `~/Downloads`; Linux `xdg-user-dir DOWNLOAD`) | this computer | a download in progress, hard-linked to its real name in Downloads when complete. The folder is the viewer's, inside Downloads so the link stays on one disk; the next download clears its files over an hour old and touches nothing else in Downloads | `pages.js` `download` |
+| `<Downloads>/.herdr-viewer-downloads/<uuid>` (macOS `~/Downloads`; Linux `xdg-user-dir DOWNLOAD`) | this computer | a download in progress, hard-linked to its real name in Downloads when complete, and `<sha256 of [machine, path]>.lock`, one per file downloaded, held while it downloads. The folder is the viewer's, inside Downloads so the link stays on one disk; the next download clears its files over an hour old and touches nothing else in Downloads | `fetch.py` |
