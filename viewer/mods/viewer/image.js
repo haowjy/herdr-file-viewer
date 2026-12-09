@@ -92,8 +92,12 @@ const cachePath = (key, ext) => {
   return { rel, local: `${appHome()}/${rel}` };
 };
 
-let dirReady;
-const ensureDir = () => dirReady ??= mkdir(`${appHome()}/${DIR}`, { recursive: true }).catch(e => { dirReady = null; throw e; });
+let dirMade = false;
+async function ensureDir() {
+  if (dirMade) return;
+  await mkdir(`${appHome()}/${DIR}`, { recursive: true });
+  dirMade = true;
+}
 
 // Write to a temp name, then publish under `local` with one rename (fs/promises has none,
 // so it costs a process). A writer that already runs one can publish too: `published`.

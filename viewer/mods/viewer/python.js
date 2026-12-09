@@ -6,13 +6,12 @@ export const HERE = `${appHome()}/mods/viewer`;
 const HASH = 12;
 const sources = new Map();
 
-/** A helper's text and a short hash of it, read once. */
-export function pythonSource(script) {
+/** A helper's text and a short hash of it, read once. Only a finished read is kept: a read
+ *  another view started dies with that view, so nothing may wait on it. */
+export async function pythonSource(script) {
   if (!sources.has(script)) {
-    const read = readTextFile(`${HERE}/${script}`)
-      .then(text => ({ text, hash: createHash("sha256").update(text).digest("hex").slice(0, HASH) }));
-    read.catch(() => sources.delete(script));
-    sources.set(script, read);
+    const text = await readTextFile(`${HERE}/${script}`);
+    sources.set(script, { text, hash: createHash("sha256").update(text).digest("hex").slice(0, HASH) });
   }
   return sources.get(script);
 }
