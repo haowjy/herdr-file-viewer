@@ -21,7 +21,7 @@ export function sweepCache(dir, keep = "") {
 }
 
 function dimensions(bytes) {
-  // The host exposes readFile, not ranged reads. Inspect only the header in JS.
+  // Only the first 64 KiB: the formats below keep their size near the start.
   const b = bytes.subarray(0, 65536), d = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const ascii = (start, end) => String.fromCharCode(...b.subarray(start, end));
   const le24 = at => b[at] | b[at + 1] << 8 | b[at + 2] << 16;
@@ -77,10 +77,18 @@ function remember(map, key, value, limit) {
   return value;
 }
 
+// The first bytes of a cached copy: what dimensions reads. fs reads only whole files, up to
+// 64 MiB, and a copy can be far bigger.
+async function header(local) {
+  const r = await exec("sh", ["-c", 'head -c 65536 -- "$1" | base64', "doc", local]);
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not read the image");
+  return Buffer.from(r.stdout.replace(/\s+/g, ""), "base64");
+}
+
 async function sized({ rel, local, bytes }) {
   const cached = sizes.get(rel);
   if (cached) return cached;
-  let [w, h] = dimensions(bytes ?? await readFile(local)) ?? [];
+  let [w, h] = dimensions(bytes ?? await header(local)) ?? [];
   // GPUI still gets a usable starting size for another format it can decode, or an image
   // error from the renderer.
   if (!(Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0)) [w, h] = [800, 600];
@@ -132,12 +140,9 @@ export async function cacheFor(file, on, { ext = extension(file), stamp } = {}) 
   sweepCache(DIR);
   if (!on) {
     let bytes;
-    try { bytes = await readFile(file); }
-    catch (error) {
-      // The host's JS filesystem only reads within its grants. Herdr can
-      // still open a file a user chose outside home via its usual exec path.
-      if (!String(error).includes("outside every granted read root")) throw error;
-    }
+    // The host's JS filesystem reads only within its grants and up to 64 MiB; any other file
+    // is copied by a process, like a remote one (a missing one fails there).
+    try { bytes = await readFile(file); } catch { /* copied below */ }
     if (bytes) {
       const paths = cachePath(digest(bytes), ext);
       await fill(paths.local, tmp => writeFile(tmp, bytes));
