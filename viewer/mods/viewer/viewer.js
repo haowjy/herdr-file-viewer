@@ -1,9 +1,9 @@
 // The shown file and its frame, shared by DocTab, PanelDoc and Notes.
-import { div, image } from "gpui-kit";
+import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor } from "gpui-base";
 import { theme, notify, openOverlay, window, focused } from "herdr";
-import { DOC, PAGE, IMG, PDF, basename, dirname, normalize, expand, watchChildren, previewable, stamps } from "./paths.js";
-import { openDoc, openUrl, openExternal, openPage } from "./pages.js";
+import { DOC, PAGE, IMG, EXTERNAL, basename, dirname, normalize, expand, watchChildren, previewable, stamps, formatSize } from "./paths.js";
+import { openDoc, openUrl, openExternal, openPage, download } from "./pages.js";
 import { imageFor, drawImages, forgetImages } from "./image.js";
 import { button, Inbox } from "./ui.js";
 import { segments, drawDiagrams, code, prepareYaml, toggleYaml, releaseParts, renderParts,
@@ -79,8 +79,7 @@ function batchNotify(cx, current, fn, ms = 200) {
 export default class Viewer {
   init(host, cx) {
     this.host = host;
-    this.cx = cx;
-    this.inbox = host.inbox ?? new Inbox(cx);
+    this.inbox = host.inbox ?? new Inbox();
     this.focus = cx.focus_handle();
     bindShortcuts(cx);
   }
@@ -88,7 +87,7 @@ export default class Viewer {
   visit = null;
   get file() { return this.visit?.file; }
   get on() { return this.visit?.on; }
-  get canSwitch() { return previewable(this.file); }
+  get canSwitch() { return previewable(this.file) && !this.visit?.edit?.notText; }
 
   clearFile() {
     const visit = this.visit;
@@ -158,7 +157,7 @@ export default class Viewer {
         // Another view of the same buffer changed it, or a buffer operation finished.
         wake: () => this.inbox.post("sync", cx => { if (this.visit === visit) this.sync(visit, cx); }),
       };
-      if (!PDF.test(file) && !IMG.test(file)) visit.edit = SavedFile.acquire(file, visit, { on, allowMissing, prepareWrite });
+      if (!EXTERNAL.test(file) && !IMG.test(file)) visit.edit = SavedFile.acquire(file, visit, { on, allowMissing, prepareWrite });
       if (focus && visit.mode !== "edit") this.focus.focus();
       this.reload(cx);
       this.polledAt = Date.now(); // the load just read it
@@ -181,7 +180,7 @@ export default class Viewer {
           this.images(visit, cx, true);
         });
       }
-    }, this.cx);
+    }, this.inbox);
   }
 
   remember(visit) {
@@ -231,7 +230,7 @@ export default class Viewer {
   async poll(cx) {
     const visit = this.visit, folder = this.host.remoteFolder?.();
     const on = visit?.on ?? folder?.on;
-    const file = visit?.on && !PDF.test(visit.file) ? visit.file : null;
+    const file = visit?.on ? visit.file : null;
     const dir = folder?.on === on ? folder.dir : null;
     if (!on || (!file && !dir)) return;
     try {
@@ -270,15 +269,23 @@ export default class Viewer {
     const visit = this.visit;
     if (!visit) return;
     const { file, on, edit } = visit;
-    if (PDF.test(file)) {
-      if (visit.external !== file) { visit.external = file; cx.notify(); }
-      return;
-    }
     forgetImages(file, on);
     const request = visit.reload = (visit.reload ?? 0) + 1;
     const current = () => this.visit === visit && visit.reload === request;
     cx.spawn(async cx => {
-      if (!edit) {
+      if (edit) {
+        await edit.load();
+        if (!current()) return;
+        // Unchanged can still be news here: another view may have loaded the shared buffer.
+        this.sync(visit, cx);
+        // A watch can invalidate inline images without changing the doc text.
+        if (!on && visit.previewText === edit.value && visit.parts?.some(part => part.img)) this.images(visit, cx, true);
+        if (!edit.notText) {
+          // It reads as text now: drop what the external body showed.
+          if (visit.error || visit.size !== undefined) { visit.error = visit.size = undefined; cx.notify(); }
+          return;
+        }
+      } else if (IMG.test(file)) {
         let img, error;
         try { img = await imageFor(file, on); }
         catch (e) { error = `Can't load image: ${e.message ?? e}`; }
@@ -286,14 +293,18 @@ export default class Viewer {
         const changed = visit.img?.path !== img?.path || visit.error !== error;
         visit.img = img; visit.error = error;
         if (changed) cx.notify();
-      } else {
-        await edit.load();
-        if (!current()) return;
-        // Unchanged can still be news here: another view may have loaded the shared buffer.
-        this.sync(visit, cx);
-        // A watch can invalidate inline images without changing the doc text.
-        if (!on && visit.previewText === edit.value && visit.parts?.some(part => part.img)) this.images(visit, cx, true);
+        return;
       }
+      // Shown as an external file: its size, for the body. The stamp is the one poll compares.
+      let size, error;
+      try {
+        const [stamp] = await stamps([file], on);
+        if (current()) visit.stamp = stamp;
+        if (stamp) size = Number(stamp.split(":")[0]); else error = "This file is gone";
+      } catch (e) { error = `Can't read file: ${e.message ?? e}`; }
+      if (!current() || (visit.size === size && visit.error === error)) return;
+      visit.size = size; visit.error = error;
+      cx.notify();
     });
   }
 
@@ -527,9 +538,28 @@ export default class Viewer {
       .children(leading).child(title)
       .when(this.canSwitch, el => el.child(this.modeSwitch(t)))
       .child(div().flex_1())
+      .when(Boolean(this.visit), el => el.child(this.downloadButton(this.visit, "viewer-download", { icon: "download", tip: "Download to this computer" }, t)))
       .when(Boolean(this.visit?.on), el => el.child(button("viewer-reload",
         { icon: "refresh-cw", tip: `Reload from ${this.visit.on}` }, cx => this.checkRemote(cx, 0), t)))
       .children(trailing);
+  }
+
+  downloadButton({ file, on }, id, look, t) {
+    return button(id, look, () => download(file, on), t);
+  }
+
+  // A file no text view can show: by name (EXTERNAL), or a text load that found a NUL or
+  // passed 1 MiB. Its name and size, and the two ways out of the viewer.
+  externalBody(visit, t) {
+    const { file, on, size, edit } = visit;
+    const facts = [size === undefined ? null : formatSize(size), edit?.readError].filter(Boolean);
+    return v_flex().id("viewer-external").size_full().p(24).gap(8).items_center().justify_center()
+      .child(svg("mods/viewer/icons/file.svg").size(32).text_color(t.dim))
+      .child(div().max_w_full().truncate().font_medium().text_color(t.foreground).child(basename(file)))
+      .child(h_flex().gap(12).text_size(12).text_color(t.dim).children(facts.map(f => div().child(f))))
+      .child(h_flex().pt(8).gap(8)
+        .child(button("viewer-open-external", { label: "Open in default app", look: "raised" }, () => openExternal(file, on), t))
+        .child(this.downloadButton(visit, "viewer-download-body", { label: "Download", look: "raised" }, t)));
   }
 
   bannerBar(visit, t) {
@@ -571,15 +601,9 @@ export default class Viewer {
     const bar = this.bannerBar(visit, t);
     const editor = visit.editor, inset = this.host.inset ?? 28;
     const wrap = inner => bar ? v_flex().size_full().min_h(0).child(bar).child(v_flex().flex_1().min_h(0).min_w(0).child(inner)) : inner;
-    if (visit.edit?.tooLarge) return v_flex().p(24).gap(6)
-      .child(div().font_medium().text_color(t.foreground).child("File too large to open here"))
-      .child(div().text_color(t.dim).child(visit.edit.readError));
-    if (visit.edit?.readError) return wrap(div());
     if (visit.error) return note(visit.error);
-    if (visit.external) return v_flex().p(24).gap(12).items_center()
-      .child(div().text_color(t.dim).child("PDFs open in your system viewer."))
-      .child(button("viewer-open-pdf", { label: `Open ${basename(visit.external)}`, look: "raised" },
-        cx => openExternal(visit.external, visit.on), t));
+    if (visit.edit?.notText || EXTERNAL.test(visit.file)) return this.externalBody(visit, t);
+    if (visit.edit?.readError) return wrap(div());
     if (visit.img) {
       const { path, w, h } = visit.img;
       const iw = Math.min(w, 780), ih = Math.max(1, Math.round(iw * h / w));
@@ -657,12 +681,9 @@ export function noticeFocus() {
   return focusMoves;
 }
 
-// HTML may open outside Herdr; PDF keeps an in-view Open button.
+// HTML may open outside Herdr; every other file shows in the viewer.
 export function openInViewer(path, on, cx, show) {
   if (PAGE.test(path)) cx.spawn(async cx => { if (!await openPage(path, on, cx)) { show(cx); cx.notify(); } });
-  else {
-    if (PDF.test(path)) cx.spawn(() => openExternal(path, on));
-    show(cx);
-  }
+  else show(cx);
   cx.notify();
 }

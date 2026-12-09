@@ -4,7 +4,7 @@ import { Buffer } from "buffer";
 import { createHash, randomUUID } from "crypto";
 import { exists, mkdir, readFile, unlink, writeFile } from "fs/promises";
 import { exec, appHome, checking } from "herdr";
-import { dirname, normalize, expand, stamps } from "./paths.js";
+import { dirname, normalize, expand, stamps, catArgv } from "./paths.js";
 import { python } from "./python.js";
 
 const DIR = "data/images";
@@ -21,7 +21,7 @@ export function sweepCache(dir, keep = "") {
 }
 
 function dimensions(bytes) {
-  // The host exposes readFile, not ranged reads. Inspect only the header in JS.
+  // Only the first 64 KiB: the formats below keep their size near the start.
   const b = bytes.subarray(0, 65536), d = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const ascii = (start, end) => String.fromCharCode(...b.subarray(start, end));
   const le24 = at => b[at] | b[at + 1] << 8 | b[at + 2] << 16;
@@ -77,10 +77,18 @@ function remember(map, key, value, limit) {
   return value;
 }
 
+// The first bytes of a cached copy: what dimensions reads. fs reads only whole files, up to
+// 64 MiB, and a copy can be far bigger.
+async function header(local) {
+  const r = await exec("sh", ["-c", 'head -c 65536 -- "$1" | base64', "doc", local]);
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not read the image");
+  return Buffer.from(r.stdout.replace(/\s+/g, ""), "base64");
+}
+
 async function sized({ rel, local, bytes }) {
   const cached = sizes.get(rel);
   if (cached) return cached;
-  let [w, h] = dimensions(bytes ?? await readFile(local)) ?? [];
+  let [w, h] = dimensions(bytes ?? await header(local)) ?? [];
   // GPUI still gets a usable starting size for another format it can decode, or an image
   // error from the renderer.
   if (!(Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0)) [w, h] = [800, 600];
@@ -92,11 +100,17 @@ const cachePath = (key, ext) => {
   return { rel, local: `${appHome()}/${rel}` };
 };
 
-let dirReady;
-const ensureDir = () => dirReady ??= mkdir(`${appHome()}/${DIR}`, { recursive: true }).catch(e => { dirReady = null; throw e; });
+let dirMade = false;
+async function ensureDir() {
+  if (dirMade) return;
+  await mkdir(`${appHome()}/${DIR}`, { recursive: true });
+  dirMade = true;
+}
 
 // Write to a temp name, then publish under `local` with one rename (fs/promises has none,
 // so it costs a process). A writer that already runs one can publish too: `published`.
+// A fill runs in its caller's task: a closed view stops waiting on it, though a copy process
+// already running finishes into the cache.
 async function fill(local, write, { published = false } = {}) {
   if (await exists(local)) return;
   await ensureDir();
@@ -112,18 +126,23 @@ async function fill(local, write, { published = false } = {}) {
   }
 }
 
+// A copy of a file on another machine is named by the file and its stamp ("size:mtime_ns").
+// fetch.py (Download and Open) names its copies the same way, so they share them.
+const stampedPath = (file, on, stamp, ext = extension(file)) => cachePath(digest(JSON.stringify([on ?? null, file, stamp])), ext);
+
+/** How fetch.py names this file's cache copies: the key it appends the stamp to, the cache
+ *  folder and the extension. */
+export const cacheNaming = (file, on) => ({ key: JSON.stringify([on ?? null, file]), dir: `${appHome()}/${DIR}`, ext: extension(file) });
+
 /** Copy a binary on a cache miss; return its absolute and app-home-relative paths.
  *  stamp: the file's "size:mtime" (null: missing) when the caller already has it. */
 export async function cacheFor(file, on, { ext = extension(file), stamp } = {}) {
   sweepCache(DIR);
   if (!on) {
     let bytes;
-    try { bytes = await readFile(file); }
-    catch (error) {
-      // The host's JS filesystem only reads within its grants. Herdr can
-      // still open a file a user chose outside home via its usual exec path.
-      if (!String(error).includes("outside every granted read root")) throw error;
-    }
+    // The host's JS filesystem reads only within its grants and up to 64 MiB; any other file
+    // is copied by a process, like a remote one (a missing one fails there).
+    try { bytes = await readFile(file); } catch { /* copied below */ }
     if (bytes) {
       const paths = cachePath(digest(bytes), ext);
       await fill(paths.local, tmp => writeFile(tmp, bytes));
@@ -132,11 +151,14 @@ export async function cacheFor(file, on, { ext = extension(file), stamp } = {}) 
   }
   if (stamp === undefined) stamp = (await stamps([file], on))[0];
   if (!stamp) throw new Error("No such file");
-  const paths = cachePath(digest(JSON.stringify([on ?? null, file, stamp])), ext);
+  const paths = stampedPath(file, on, stamp, ext);
   await fill(paths.local, async tmp => {
-    const r = on
-      ? await exec("sh", ["-c", 'hc exec --on "$1" cat "$2" > "$3" && mv -- "$3" "$4"', "doc", on, file, tmp, paths.local])
-      : await exec("sh", ["-c", 'cp -- "$1" "$2" && mv -- "$2" "$3"', "doc", file, tmp, paths.local]);
+    // A video can take minutes to cross: Herdr's longest exec, not its 30 s default. The size
+    // check catches a copy cut short.
+    const r = await exec("sh", ["-c", `tmp=$1 dest=$2 size=$3; shift 3
+"$@" > "$tmp" || exit 1
+[ "$(wc -c < "$tmp" | tr -d ' ')" = "$size" ] || { echo "The file changed while it copied" >&2; exit 1; }
+mv -- "$tmp" "$dest"`, "doc", tmp, paths.local, stamp.split(":")[0], ...await catArgv(file, on)], { timeout: 600000 });
     if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file here");
   }, { published: true });
   return paths;

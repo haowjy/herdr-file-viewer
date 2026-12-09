@@ -18,8 +18,9 @@ export default class Diagram {
     this.size = null;
     // A window overlay doesn't take the keyboard on open, so focus it ourselves to let Esc close.
     this.focus = cx.focus_handle();
-    cx.timer.after(0, () => this.focus.focus());
   }
+
+  start() { this.focus.focus(); }
 
   fit() {
     const { w, h } = this.d, s = this.size;

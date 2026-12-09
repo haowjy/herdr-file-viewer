@@ -1,4 +1,5 @@
-// Opening things: docs as Herdr tabs, pages and URLs in the browser.
+// Opening things: docs as Herdr tabs, pages and URLs in the browser, other files in their app
+// or into the Downloads folder.
 //
 // Remote pages: one page server per machine, started when the person asks and stopped by
 // them or after an hour without requests; each tunnel stops after an hour without traffic.
@@ -14,9 +15,9 @@
 // on tunnels, viewer.local (the port on this Mac) and viewer.host (the far end), so `terminals()` is the one record of what
 // runs. A localhost link an agent printed gets a tunnel only. Nothing listens beyond 127.0.0.1.
 import { exec, hc, run, notify, spaces, terminals, window } from "herdr";
-import { PAGE, PDF, basename } from "./paths.js";
-import { cacheFor } from "./image.js";
-import { python, pythonSource } from "./python.js";
+import { PAGE, basename, catArgv, sshDestination } from "./paths.js";
+import { cacheNaming } from "./image.js";
+import { HERE, python, pythonSource } from "./python.js";
 
 const ROOTS = ".cache/herdr-viewer/roots"; // under that machine's home: the folders the server may hand out
 const IDLE = 3600; // seconds without traffic before a page server or tunnel stops itself
@@ -42,7 +43,7 @@ export function openDoc(path, on, place = "split", dir = false, { line, pane } =
 /** What this mod runs, live: { kind, address, on, port (on that machine), local (a tunnel's port here) }.
  *  Call it in render: `terminals()` re-renders the view when terminals change. */
 export function served() {
-  return terminals().filter(t => t.state === "live" && t.labels?.["viewer.kind"]).map(t => ({
+  return terminals().filter(t => t.state === "live" && /^(server|tunnel)$/.test(t.labels?.["viewer.kind"])).map(t => ({
     kind: t.labels["viewer.kind"], address: t.address, on: t.labels["viewer.machine"],
     port: Number(t.labels["viewer.port"]) || null, local: Number(t.labels["viewer.local"]) || null,
     host: t.labels["viewer.host"] ?? "127.0.0.1" }));
@@ -82,8 +83,7 @@ const READY = "viewer-tunnel-ready";
 async function tunnel(on, port, host) {
   const up = served().find(t => t.kind === "tunnel" && t.on === on && t.port === port && t.host === host);
   if (up) return up.local;
-  const m = JSON.parse((await hc(["machine", "ls", "--json"])).stdout).machines.find(x => x.name === on);
-  if (!m) throw new Error(`No machine ${on}`);
+  const destination = await sshDestination(on);
   const local = await pickPort(port);
   const addr = await start(["--name", `viewer-tun-${slug(on)}-${port}`.slice(0, 32), "--label", "viewer.kind=tunnel", "--label", `viewer.machine=${on}`,
     "--label", `viewer.port=${port}`, "--label", `viewer.local=${local}`, "--label", `viewer.host=${host}`,
@@ -94,7 +94,7 @@ async function tunnel(on, port, host) {
     // ssh listens on the local port before it opens the session, so the remote command's
     // READY line means the tunnel answers; ExitOnForwardFailure ends ssh when it can't listen.
     "--", "ssh", "-o", "IgnoreUnknown=ChannelTimeout", "-o", `ChannelTimeout=global=${IDLE}`,
-    "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `127.0.0.1:${local}:${host}:${port}`, m.target,
+    "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `127.0.0.1:${local}:${host}:${port}`, ...destination,
     `echo ${READY}; exec cat >/dev/null`]);
   // hc wait sees only output printed after it starts. ssh's handshake outlasts the wait's start,
   // but if the line came first the wait times out, and the read below still finds it.
@@ -162,16 +162,36 @@ export async function openUrl(url, on, cx) {
   } catch (e) { notify({ title: "Could not open", body: `${url}: ${e.message ?? e}`, level: "error" }); }
 }
 
-/** Open a binary file (a PDF) in the system app, like a page in the browser. A remote file is
- *  copied into this computer's cache first, since the system app can't read another machine's disk. */
+// Download and Open copy bytes for as long as that takes, after the menu, popout or tab that
+// asked may be gone. A view's host calls end with it, so each runs as one detached terminal on
+// this computer (fetch.py, labelled viewer.kind download or open), which also shows the result
+// and reports a failure itself. The click only starts it.
+async function fetchFile(mode, file, on) {
+  const { key, dir, ext } = cacheNaming(file, on);
+  await start(["--label", `viewer.kind=${mode === "save" ? "download" : "open"}`, "--label", `viewer.machine=${on ?? ""}`,
+    "--label", `viewer.path=${file}`, "--", "python3", `${HERE}/fetch.py`, mode, on ?? "", file, key, dir, ext,
+    ...await catArgv(file, on)]);
+}
+
+/** Open a file in its system app, like a page in the browser. A remote file is copied into
+ *  this computer's cache first, since the system app can't read another machine's disk. */
 export async function openExternal(file, on) {
   try {
-    const at = on ? (await cacheFor(file, on)).local : file;
-    await openInSystem(at);
-    return true;
+    if (!on) return await openInSystem(file);
+    notify({ title: "Opening", body: `${on}:${file}`, timeout: 4000 });
+    await fetchFile("open", file, on);
   } catch (e) {
     notify({ title: "Could not open", body: `${file}: ${e.message ?? e}`, level: "error" });
-    return false;
+  }
+}
+
+/** Copy a file into this computer's Downloads folder and show it there. */
+export async function download(file, on) {
+  try {
+    notify({ title: "Downloading", body: on ? `${on}:${file}` : file, timeout: 4000 });
+    await fetchFile("save", file, on);
+  } catch (e) {
+    notify({ title: "Could not download", body: `${basename(file)}: ${e.message ?? e}`, level: "error" });
   }
 }
 
@@ -199,6 +219,5 @@ export async function openPage(file, on, cx, local = null) {
  *  on a machine that isn't serving pages opens as a doc tab, which offers to start it. */
 export async function openAny(target, on, cx, place) {
   if (/^https?:/i.test(target)) await openUrl(target, on, cx);
-  else if (PDF.test(target)) await openExternal(target, on);
   else if (!PAGE.test(target) || !await openPage(target, on, cx)) openDoc(target, on, place);
 }

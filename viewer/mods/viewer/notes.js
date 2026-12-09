@@ -42,8 +42,7 @@ const openNotesPopout = (props = {}) =>
 
 class NotesList {
   initList(cx) {
-    this.cx = cx;
-    this.inbox = new Inbox(cx);
+    this.inbox = new Inbox();
     bindShortcuts(cx);
     this.renameInput = InputState.new();
     this.renameFocus = cx.focus_handle();
@@ -124,7 +123,7 @@ class NotesList {
     state.watch = state.on ? null : watchChildren(state.dir, paths => {
       if (paths.some(path => path === state.dir || noteFile(path.slice(state.dir.length + 1))))
         this.inbox.post("refresh", cx => this.refresh(state, cx));
-    }, this.cx);
+    }, this.inbox);
     if (!rows) { cx.spawn(cx => this.refresh(state, cx)); return; }
     state.request = (state.request ?? 0) + 1;
     state.entries = listRows(rows);

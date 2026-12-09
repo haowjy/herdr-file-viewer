@@ -10,12 +10,14 @@ import { sweepCache } from "./image.js";
 
 const DIR = "data/mermaid"; // under the app home but outside mods/, so writes never reload a mod
 
-let dirReady;
-function ensureDir() {
-  return dirReady ??= mkdir(`${appHome()}/${DIR}`, { recursive: true }).catch(e => { dirReady = null; throw e; });
+let dirMade = false;
+async function ensureDir() {
+  if (dirMade) return;
+  await mkdir(`${appHome()}/${DIR}`, { recursive: true });
+  dirMade = true;
 }
 
-let cachedFiles, sweeping;
+let cachedFiles;
 async function knownCached() {
   if (cachedFiles) return cachedFiles;
   const names = await readdir(`${appHome()}/${DIR}`).catch(() => []);
@@ -41,28 +43,27 @@ function sized(svgText) {
 // mermaid-cli, when installed; diagrams then never leave this computer. An nvm install is only
 // on an interactive shell's PATH, not the app's, so a login shell looks too. Looked up once.
 // It draws in a headless Chrome; an npm install often skips downloading one, so it uses Google
-// Chrome when that's installed.
+// Chrome when that's installed. Only the answer is kept: a lookup another view started dies
+// with that view, so nothing may wait on it.
 const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-let cli, cliLookup;
-export function findCli() {
-  if (cli !== undefined) return Promise.resolve(cli);
-  return cliLookup ??= (async () => {
-    // The last line says whether Chrome is there: one process for both questions.
-    const r = await exec("sh", ["-c", '{ command -v mmdc || "${SHELL:-/bin/zsh}" -lic "command -v mmdc" 2>/dev/null; } | tail -n 1; if [ -x "$1" ]; then echo chrome; else echo -; fi', "mmdc", CHROME]).catch(() => null);
-    const [path = "", chrome] = r?.stdout.trim().split("\n").slice(-2) ?? [];
-    let found = null;
-    if (path.startsWith("/")) {
-      found = [path];
-      if (chrome === "chrome") {
-        await ensureDir();
-        const cfg = `${appHome()}/${DIR}/puppeteer.json`, text = JSON.stringify({ executablePath: CHROME, headless: true });
-        await writeTextFile(cfg, text, await readTextFile(cfg).catch(() => null)).catch(() => {});
-        found.push("-p", cfg);
-      }
+let cli;
+export async function findCli() {
+  if (cli !== undefined) return cli;
+  // The last line says whether Chrome is there: one process for both questions.
+  const r = await exec("sh", ["-c", '{ command -v mmdc || "${SHELL:-/bin/zsh}" -lic "command -v mmdc" 2>/dev/null; } | tail -n 1; if [ -x "$1" ]; then echo chrome; else echo -; fi', "mmdc", CHROME]).catch(() => null);
+  const [path = "", chrome] = r?.stdout.trim().split("\n").slice(-2) ?? [];
+  let found = null;
+  if (path.startsWith("/")) {
+    found = [path];
+    if (chrome === "chrome") {
+      await ensureDir();
+      const cfg = `${appHome()}/${DIR}/puppeteer.json`, text = JSON.stringify({ executablePath: CHROME, headless: true });
+      await writeTextFile(cfg, text, await readTextFile(cfg).catch(() => null)).catch(() => {});
+      found.push("-p", cfg);
     }
-    cli = found;
-    return cli;
-  })();
+  }
+  cli = found;
+  return cli;
 }
 
 async function runMmdc(cmd, src, abs, cfg, signal) {
@@ -96,11 +97,11 @@ export async function diagram(code, online = false, { signal } = {}) {
     themeVariables: { edgeLabelBackground: theme().background }, themeCSS: ".edgeLabel rect, .labelBkg { opacity: 1 !important; }" };
   const id = hash(JSON.stringify([code, config])), name = `${id}.svg`, zname = `${id}@4.svg`;
   const rel = `${DIR}/${name}`, abs = `${appHome()}/${rel}`;
-  // The sweep can delete names knownCached remembers, such as a zoom SVG never opened: every
-  // diagram drawn while it runs lists the folder after it.
+  // The sweep can delete names knownCached remembers, such as a zoom SVG never opened: the
+  // diagram that started it lists the folder again. One drawn meanwhile that finds its cached
+  // SVG gone draws it again.
   const swept = sweepCache(DIR, "puppeteer.json");
-  if (swept) sweeping = swept.then(() => { cachedFiles = null; });
-  await sweeping;
+  if (swept) { await swept; cachedFiles = null; }
   const known = await knownCached();
   const done = async (text, fromCache = false) => {
     const z = sized(text), zrel = `${DIR}/${zname}`;

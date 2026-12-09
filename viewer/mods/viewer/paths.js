@@ -1,14 +1,34 @@
 // Paths on a machine: names, `~`, folder listings. `on` is a machine name from
 // `hc machine ls`, or null for this computer.
 import { exists } from "fs/promises";
-import { exec, home, watchFolder } from "herdr";
+import { exec, hc, home, watchFolder } from "herdr";
 import { python } from "./python.js";
 
 export const DOC = /\.(md|mdx|markdown)$/i;
 export const previewable = file => DOC.test(file) || /\.(csv|tsv|mmd)$/i.test(file);
 export const PAGE = /\.html?$/i;
 export const IMG = /\.(png|jpe?g|gif|webp|bmp|ico|svg)$/i;
-export const PDF = /\.pdf$/i;
+// Files no text view can show, known by name so nothing is read first: they open in another
+// app or download. A text load that finds a NUL or passes 1 MiB ends up the same way
+// (`SavedFile.notText`).
+export const EXTERNAL = new RegExp(`\\.(${[
+  "pdf", "epub", "docx?", "xlsx?", "pptx?", "od[tsp]", "pages", "numbers",
+  "mp4", "m4v", "mov", "avi", "mkv", "webm", "wmv", "flv", "mpe?g", "3gp",
+  "mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "opus", "aiff?",
+  "zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar", "dmg", "iso", "pkg", "deb", "rpm", "jar", "whl",
+  "exe", "dll", "so", "dylib", "o", "a", "class", "wasm", "pyc",
+  "sqlite3?", "db", "parquet", "arrow", "feather", "npy", "npz", "pkl", "pickle", "h5", "hdf5",
+  "pt", "pth", "onnx", "safetensors", "gguf", "ckpt",
+  "heic", "heif", "tiff?", "avif", "psd", "sketch", "fig", "ttf", "otf", "woff2?",
+].join("|")})$`, "i");
+
+/** "12.4 MiB" for a byte count. */
+export function formatSize(bytes) {
+  const units = ["bytes", "KiB", "MiB", "GiB", "TiB"];
+  let n = bytes, i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return i ? `${n.toFixed(1)} ${units[i]}` : `${n} bytes`;
+}
 
 export const basename = p => String(p || "").split("/").filter(Boolean).pop() || "/";
 export const dirname = p => { const s = String(p).replace(/\/+$/, ""); const i = s.lastIndexOf("/"); return i > 0 ? s.slice(0, i) : "/"; };
@@ -34,6 +54,34 @@ export async function homeOf(on) {
   }
   return homes.get(on);
 }
+// How `hc` reaches a machine (`hc machine ls`): `target` is an ssh destination (`vps`,
+// `can@10.0.0.7:2222`, a Host from ~/.ssh/config) or, when `via` is set, an sh line that runs
+// the shell line it is given as its last argument on that machine.
+async function machine(on) {
+  const r = await hc(["machine", "ls", "--json"]);
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "hc machine ls failed");
+  const m = JSON.parse(r.stdout).machines.find(x => x.name === on);
+  if (!m) throw new Error(`No machine ${on}`);
+  return m;
+}
+/** ssh's arguments for a target: ssh reads no `host:port` or `[v6]`, so the port goes in -p
+ *  and the brackets go; `--` keeps a target that starts with `-` from reading as an option. */
+function sshArgs(target) {
+  const m = /^(.+):(\d+)$/.exec(target);
+  const port = m && (!m[1].includes(":") || /^(.*@)?\[.*\]$/.test(m[1]));
+  return [...port ? ["-p", m[2]] : [], "--", (port ? m[1] : target).replace(/\[(.*)\]$/, "$1")];
+}
+/** The ssh destination arguments for that machine, for a tunnel. */
+export const sshDestination = async on => sshArgs((await machine(on)).target);
+/** A program and arguments that print a file's bytes here: `cat` on this computer, else the
+ *  machine's transport. `hc exec` keeps only the first 8 MB a program prints, so bytes go the
+ *  way hc itself reaches the machine: its `--via` line, or ssh. */
+export async function catArgv(file, on) {
+  if (!on) return ["cat", "--", file];
+  const m = await machine(on), cat = `cat -- '${String(file).replace(/'/g, "'\\''")}'`;
+  return m.via ? ["sh", "-c", `${m.target} "$1"`, "via", cat] : ["ssh", "-o", "BatchMode=yes", ...sshArgs(m.target), cat];
+}
+
 /** `~/x` → absolute, on that machine. */
 export async function expand(path, on) {
   return path === "~" || path.startsWith("~/") ? (await homeOf(on)) + path.slice(1) : path;
@@ -90,13 +138,13 @@ async function closeAncestor(dir) {
   return null;
 }
 
-async function watchFrom(entry, cx) {
+async function watchFrom(entry, run, catchUp, cx) {
   const { dir, listeners } = entry;
-  const live = () => watches.get(dir) === entry;
+  const live = () => watches.get(dir) === entry && entry.run === run;
   const publish = paths => {
     let entries;
     const listing = () => entries ??= list(dir, null);
-    for (const listener of listeners) listener(paths, listing);
+    for (const listener of listeners.keys()) listener(paths, listing);
   };
   // One pending watch on `folder`; [] when it was rejected or cancelled.
   const once = async folder => {
@@ -124,7 +172,6 @@ async function watchFrom(entry, cx) {
     if (!real) return changed;
     return changed.map(c => c === real ? dir : c.startsWith(`${real}/`) ? dir + c.slice(real.length) : c);
   };
-  let catchUp = false;
   while (live()) {
     if (catchUp) publish([dir]);
     let changed = [];
@@ -152,25 +199,48 @@ async function watchFrom(entry, cx) {
   }
 }
 
+// The watch runs as host calls of one listening view, started from that view's own render
+// through its Inbox: host calls end with the view whose call made them. When that view stops
+// listening, whichever remaining listener renders first takes the watch over, and every
+// listener relists (a listing the old watch started may never finish).
+function runWatch(entry, inboxes, catchUp) {
+  const run = ++entry.run;
+  entry.runner = null;
+  for (const inbox of inboxes) inbox.post(`watch ${entry.dir}`, cx => {
+    if (watches.get(entry.dir) !== entry || entry.run !== run || entry.runner) return;
+    entry.runner = inbox;
+    cx.spawn(cx => watchFrom(entry, run, catchUp, cx));
+  });
+}
+
+function stopWatch(entry) {
+  if (!entry.watch) return;
+  pendingWatches.delete(entry.watch);
+  entry.watch.cancel();
+  entry.watch = null;
+}
+
 /** Calls act(paths, listing) when the folder or one of its direct children changes; listing()
- *  lists the folder once for every listener. One watch per folder serves every view, in a task
- *  no view owns, so closing the view that started it leaves the others watching. act runs in
- *  that task: it hands view work to the view's Inbox. */
-export function watchChildren(dir, act, cx) {
+ *  lists the folder once for every listener. One watch per folder serves every view. act runs
+ *  in the watch's task: it hands view work to the view's Inbox, the one passed here. */
+export function watchChildren(dir, act, inbox) {
   let entry = watches.get(dir);
-  if (entry) entry.listeners.add(act);
+  if (entry) entry.listeners.set(act, inbox);
   else {
-    watches.set(dir, entry = { dir, listeners: new Set([act]), watch: null });
-    // Host calls belong to the view whose call made them; start from an owner-less timer.
-    cx.timer.after(0, cx => cx.spawn(cx => watchFrom(entry, cx)), { owner: null });
+    watches.set(dir, entry = { dir, listeners: new Map([[act, inbox]]), watch: null, run: 0, runner: null });
+    runWatch(entry, [inbox], false);
   }
   return { cancel() {
-    if (!entry.listeners.delete(act) || entry.listeners.size) return;
-    watches.delete(dir);
-    if (entry.watch) {
-      pendingWatches.delete(entry.watch);
-      entry.watch.cancel();
-      entry.watch = null;
+    if (!entry.listeners.delete(act) || watches.get(dir) !== entry) return;
+    if (!entry.listeners.size) {
+      watches.delete(dir);
+      stopWatch(entry);
+      return;
     }
+    const inboxes = new Set(entry.listeners.values());
+    if (entry.runner && inboxes.has(entry.runner)) return;
+    // The view running the watch (or the one asked to start it) is gone.
+    stopWatch(entry);
+    runWatch(entry, inboxes, true);
   } };
 }

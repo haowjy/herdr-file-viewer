@@ -5,10 +5,11 @@
 // The owner decides what a chosen file does and draws it.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { shared, setShared, openOverlay } from "herdr";
+import { shared, setShared } from "herdr";
 import { PAGE, basename, join, dirname, normalize, expand, isFile, list, watchChildren, where } from "./paths.js";
 import { button, iconFor, searchField } from "./ui.js";
 import { pasteInto, pasteKey } from "./clipboard.js";
+import { openFileMenu } from "./menu.js";
 
 const MAX_ROWS = 500; // a folder's rows drawn, as in Herdr's Files panel
 const SHOW_HIDDEN = "viewer.showHidden"; // shared: false hides dotfiles; unset (default) shows them
@@ -21,7 +22,7 @@ export class Folder {
   /** open(path, cx): a file was chosen. listed(entries, cx): after each fresh listing.
    *  inbox: the owner's Inbox, where a watch hands its relists. */
   constructor(on, { open, listed, inbox }, cx) {
-    this.on = on; this.open = open; this.listed = listed; this.inbox = inbox; this.cx = cx;
+    this.on = on; this.open = open; this.listed = listed; this.inbox = inbox;
     this.focus = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
     this.dir = null; this.entries = null; this.error = null; this.watch = null; this.browseId = 0; this.goId = 0;
@@ -48,10 +49,11 @@ export class Folder {
     this.watch?.cancel();
     this.watch = this.on ? null : watchChildren(dir, (_changed, listOnce) => {
       // Start the shared listing here, in the watch's task: a view that starts it and closes
-      // would leave the other views waiting on it.
+      // would leave the other views waiting on it. If the watch's own view closes first,
+      // another view takes the watch over and every view relists.
       const listing = listOnce();
       this.inbox.post("relist", cx => this.relist(cx, listing));
-    }, this.cx);
+    }, this.inbox);
     cx.spawn(cx => this.relist(cx));
   }
 
@@ -143,11 +145,10 @@ export class Folder {
     return this.filtered = { entries, typed, hidden, selected, dir: this.dir, hits, rows, byName: new Map(rows.map(e => [e.name, e])) };
   }
 
-  // Same menu the Files panel uses: open here / in a tab, or copy the path.
+  // Same menu the Files panel uses: copy the path, open here or in a tab, download.
   context(path, dir, cx) {
     cx.stop_propagation();
-    openOverlay({ kind: "popup", at: "pointer", width: 230, height: 3 * 30 + 8, mod: "viewer",
-      props: { menu: { path, on: this.on, dir } } });
+    openFileMenu(path, this.on, dir);
   }
 
   row({ name, dir }, file, t) {

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "crypto";
 import { exists, readFile, unlink } from "fs/promises";
 import { appHome, exec, notify, readTextFile, writeTextFile } from "herdr";
-import { basename, stamps } from "./paths.js";
+import { basename } from "./paths.js";
 import { pythonSource } from "./python.js";
 
 const message = error => error?.message ?? String(error);
@@ -9,26 +9,11 @@ const message = error => error?.message ?? String(error);
 const staleWrite = error => message(error).includes("The file changed outside Herdr.");
 const tooLargeError = error => /Text file exceeds 1 MiB/i.test(message(error));
 const buffers = new Map();
-
-function formatSize(bytes) {
-  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-}
-
-async function fileSize(path, on) {
-  const [stamp] = await stamps([path], on).catch(() => []);
-  const bytes = Number(stamp?.split(":")[0]);
-  return bytes > 0 ? bytes : null;
-}
-
-async function readErrorFor(error, path, on) {
-  if (tooLargeError(error)) {
-    const bytes = await fileSize(path, on);
-    const size = bytes ? `This file is ${formatSize(bytes)}` : "This file is over 1 MiB";
-    return { text: `${size}, which is too large to open here (1 MiB limit).`, tooLarge: true };
-  }
-  return { text: `Can't read file: ${message(error)}`, tooLarge: false };
-}
+// The read errors of a file that is there but can't be shown as text: the viewer offers it to
+// another app or a download instead (`notText`).
+const BINARY = "Not a text file", TOO_LARGE = "Over the 1 MiB text limit";
+const readErrorFor = error => tooLargeError(error) ? TOO_LARGE : `Can't read file: ${message(error)}`;
+const textError = (text, allowMissing) => text === null && !allowMissing ? "This file is gone" : text?.includes("\0") ? BINARY : null;
 
 // hc reports its own failures as JSON on stderr; the script's are its last line.
 function hcError(stderr) {
@@ -80,7 +65,6 @@ export class SavedFile {
   #saving = 0;
   #load;
   readError = null;
-  tooLarge = false;
   saveError = null;
   conflict = false;
 
@@ -142,6 +126,7 @@ export class SavedFile {
   get loaded() { return !this.#removed && this.#baseline !== undefined && !this.readError; }
   get value() { return this.#text; }
   get dirty() { return this.#dirty; }
+  get notText() { return this.readError === BINARY || this.readError === TOO_LARGE; }
 
   // The origin editor is authoritative until idle. Don't copy its text across
   // the bridge on each change; save, detach and focus also settle it.
@@ -227,7 +212,6 @@ export class SavedFile {
       file.#cancelTimers();
       file.#removed = true;
       file.readError = "This file is gone";
-      file.tooLarge = false;
       file.conflict = false;
       try {
         await file.#recoverDraft();
@@ -334,27 +318,23 @@ export class SavedFile {
     if (this.#load) return this.#load;
     const task = this.#load = this.#queue(async () => {
       if (this.#removed) return false;
-      let text, error, tooLarge = false;
+      let text, error;
       try {
         text = await readTextFile(this.path, { on: this.on });
-        if (text?.includes("\0")) error = "Not a text file";
-        if (!error && this.#baseline === undefined) {
+        if (!text?.includes("\0") && this.#baseline === undefined) {
           const draft = await this.#getDraft();
           if (draft?.text === text) await this.#removeDraft();
           if (this.#draft) {
             this.#baseline = this.#draft.baseline;
             this.readError = null;
-            this.tooLarge = false;
             this.conflict = text !== this.#baseline;
             this.#setText(this.#draft.text);
             return true;
           }
         }
-        if (text === null && !this.allowMissing && !error) error = "This file is gone";
+        error = textError(text, this.allowMissing);
       } catch (e) {
-        const info = await readErrorFor(e, this.path, this.on);
-        error = info.text;
-        tooLarge = info.tooLarge;
+        error = readErrorFor(e);
       }
       this.#capture();
       if (this.dirty && text !== this.value) {
@@ -363,9 +343,8 @@ export class SavedFile {
         return this.conflict !== before;
       }
       const baseline = error ? undefined : text;
-      if (this.readError === (error ?? null) && this.tooLarge === tooLarge && baseline === this.#baseline) return false;
+      if (this.readError === (error ?? null) && baseline === this.#baseline) return false;
       this.readError = error ?? null;
-      this.tooLarge = tooLarge;
       this.saveError = null;
       this.#baseline = baseline;
       this.#setText(baseline);
@@ -387,8 +366,7 @@ export class SavedFile {
         this.#capture();
         if (this.conflict && this.dirty) await recover(this.path, this.value);
         await this.#removeDraft();
-        this.readError = text === null && !this.allowMissing ? "This file is gone" : text?.includes("\0") ? "Not a text file" : null;
-        this.tooLarge = false;
+        this.readError = textError(text, this.allowMissing);
         this.#baseline = this.readError ? undefined : text;
         this.#setText(this.#baseline);
         this.saveError = null;
