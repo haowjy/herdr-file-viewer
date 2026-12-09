@@ -16,7 +16,7 @@
 // runs. A localhost link an agent printed gets a tunnel only. Nothing listens beyond 127.0.0.1.
 import { randomUUID } from "crypto";
 import { exec, hc, home, run, notify, spaces, terminals, window } from "herdr";
-import { PAGE, basename, catArgv, sshDestination, stamps } from "./paths.js";
+import { PAGE, basename, catArgv, sshDestination, stamps, unowned } from "./paths.js";
 import { cacheFor, cachedCopy } from "./image.js";
 import { python, pythonSource } from "./python.js";
 
@@ -163,15 +163,26 @@ export async function openUrl(url, on, cx) {
   } catch (e) { notify({ title: "Could not open", body: `${url}: ${e.message ?? e}`, level: "error" }); }
 }
 
+// Download and Open copy bytes on a click, for as long as that takes: they run in a task no
+// view owns, so closing the menu, popout or tab that started one doesn't cut it off.
+
 /** Open a file in its system app, like a page in the browser. A remote file is copied into
  *  this computer's cache first, since the system app can't read another machine's disk. */
-export async function openExternal(file, on) {
-  try {
-    const at = on ? (await cacheFor(file, on)).local : file;
-    await openInSystem(at);
-  } catch (e) {
-    notify({ title: "Could not open", body: `${file}: ${e.message ?? e}`, level: "error" });
-  }
+export function openExternal(file, on, cx) {
+  unowned(cx, async cx => {
+    try {
+      let at = file;
+      if (on) {
+        const [stamp] = await stamps([file], on);
+        if (!stamp) throw new Error("No such file");
+        if (!await cachedCopy(file, on, stamp)) notify({ title: "Downloading", body: `${on}:${file}`, timeout: 4000 });
+        at = (await cacheFor(file, on, cx, { stamp })).local;
+      }
+      await openInSystem(at);
+    } catch (e) {
+      notify({ title: "Could not open", body: `${file}: ${e.message ?? e}`, level: "error" });
+    }
+  });
 }
 
 // Copy into ~/Downloads under a name nothing holds: the bytes go to a hidden temp name beside
@@ -197,28 +208,30 @@ const downloading = new Set();
 
 /** Copy a file into ~/Downloads on this computer and show it there. A remote file streams
  *  straight in, unless the cache holds it at its current size and mtime. */
-export async function download(file, on) {
+export function download(file, on, cx) {
   const key = JSON.stringify([on ?? null, file]), name = basename(file);
   if (downloading.has(key)) return;
   downloading.add(key);
-  try {
-    const stamp = (await stamps([file], on))[0];
-    if (!stamp) throw new Error("No such file");
-    const cached = on ? await cachedCopy(file, on, stamp) : null;
-    if (on && !cached) notify({ title: "Downloading", body: `${on}:${file}`, timeout: 4000 });
-    const dot = name.lastIndexOf("."), ext = dot > 0 ? name.slice(dot) : "";
-    const r = await exec("sh", ["-c", DOWNLOAD, "download", `${home()}/Downloads`, name.slice(0, name.length - ext.length), ext,
-      `.${randomUUID()}.viewer-download`, stamp.split(":")[0], ...await catArgv(cached ?? file, cached ? null : on)],
-    { timeout: 600000 });
-    if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file");
-    const saved = r.stdout;
-    notify({ title: "Downloaded", body: saved, level: "success", timeout: 4000 });
-    // Show it among the other downloads: Finder selects it; elsewhere, open the folder.
-    if (window()?.platform === "macos") await exec("open", ["-R", saved]);
-    else await openInSystem(`${home()}/Downloads`);
-  } catch (e) {
-    notify({ title: "Could not download", body: `${name}: ${e.message ?? e}`, level: "error" });
-  } finally { downloading.delete(key); }
+  unowned(cx, async () => {
+    try {
+      const stamp = (await stamps([file], on))[0];
+      if (!stamp) throw new Error("No such file");
+      const cached = on ? await cachedCopy(file, on, stamp) : null;
+      if (on && !cached) notify({ title: "Downloading", body: `${on}:${file}`, timeout: 4000 });
+      const dot = name.lastIndexOf("."), ext = dot > 0 ? name.slice(dot) : "";
+      const r = await exec("sh", ["-c", DOWNLOAD, "download", `${home()}/Downloads`, name.slice(0, name.length - ext.length), ext,
+        `.${randomUUID()}.viewer-download`, stamp.split(":")[0], ...await catArgv(cached ?? file, cached ? null : on)],
+      { timeout: 600000 });
+      if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file");
+      const saved = r.stdout;
+      notify({ title: "Downloaded", body: saved, level: "success", timeout: 4000 });
+      // Show it among the other downloads: Finder selects it; elsewhere, open the folder.
+      if (window()?.platform === "macos") await exec("open", ["-R", saved]);
+      else await openInSystem(`${home()}/Downloads`);
+    } catch (e) {
+      notify({ title: "Could not download", body: `${name}: ${e.message ?? e}`, level: "error" });
+    } finally { downloading.delete(key); }
+  });
 }
 
 /** A page in the browser: from disk on this computer; through the machine's page server elsewhere.

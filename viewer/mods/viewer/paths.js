@@ -199,6 +199,14 @@ async function watchFrom(entry, cx) {
   }
 }
 
+/** work(cx), in a task no view owns: closing the view or popup that asked doesn't stop it, and
+ *  its promise settles (a cancelled task's stays pending for ever). */
+export function unowned(cx, work) {
+  return new Promise((resolve, reject) => cx.timer.after(0, cx => cx.spawn(async cx => {
+    try { resolve(await work(cx)); } catch (e) { reject(e); }
+  }), { owner: null }));
+}
+
 /** Calls act(paths, listing) when the folder or one of its direct children changes; listing()
  *  lists the folder once for every listener. One watch per folder serves every view, in a task
  *  no view owns, so closing the view that started it leaves the others watching. act runs in

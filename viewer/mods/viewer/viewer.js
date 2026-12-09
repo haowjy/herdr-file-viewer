@@ -288,7 +288,7 @@ export default class Viewer {
         }
       } else if (IMG.test(file)) {
         let img, error;
-        try { img = await imageFor(file, on); }
+        try { img = await imageFor(file, on, cx); }
         catch (e) { error = `Can't load image: ${e.message ?? e}`; }
         if (!current()) return;
         const changed = visit.img?.path !== img?.path || visit.error !== error;
@@ -418,7 +418,7 @@ export default class Viewer {
       cx.notify();
     };
     const batch = batchNotify(cx, current, syncRefresh, 200);
-    return drawImages(sources, file, on, current, () => batch.mark())
+    return drawImages(sources, file, on, current, () => batch.mark(), cx)
       .finally(() => { if (current()) batch.flush(); else batch.cancel(); });
   }
 
@@ -546,7 +546,7 @@ export default class Viewer {
   }
 
   downloadButton({ file, on }, id, look, t) {
-    return button(id, look, cx => cx.spawn(() => download(file, on)), t);
+    return button(id, look, cx => download(file, on, cx), t);
   }
 
   // A file no text view can show: by name (EXTERNAL), or a text load that found a NUL or
@@ -559,7 +559,7 @@ export default class Viewer {
       .child(div().max_w_full().truncate().font_medium().text_color(t.foreground).child(basename(file)))
       .child(h_flex().gap(12).text_size(12).text_color(t.dim).children(facts.map(f => div().child(f))))
       .child(h_flex().pt(8).gap(8)
-        .child(button("viewer-open-external", { label: "Open in default app", look: "raised" }, cx => cx.spawn(() => openExternal(file, on)), t))
+        .child(button("viewer-open-external", { label: "Open in default app", look: "raised" }, cx => openExternal(file, on, cx), t))
         .child(this.downloadButton(visit, "viewer-download-body", { label: "Download", look: "raised" }, t)));
   }
 

@@ -49,18 +49,18 @@ export default class Menu {
     // Three rows: the inline-image popups in viewer.js are sized for three.
     if (image) return image.url
       ? [{ icon: "copy", label: "Copy image URL", run: cx => copyPath(cx, path) },
-        { icon: "copy", label: "Copy image", run: async () => {
-          const pic = await imageUrl(path);
-          await copyImage(`${appHome()}/${pic.path}`, null);
+        { icon: "copy", label: "Copy image", run: async cx => {
+          const pic = await imageUrl(path, cx);
+          await copyImage(`${appHome()}/${pic.path}`, null, cx);
         } },
         { icon: "globe", label: "Open in browser", run: cx => openUrl(path, on, cx) }]
       : [copy,
-        { icon: "copy", label: "Copy image", run: () => copyImage(path, on) },
+        { icon: "copy", label: "Copy image", run: cx => copyImage(path, on, cx) },
         { icon: "image", label: "Open in new tab", run: () => openDoc(path, on, "tab") }];
     if (dir) return [copy,
       { icon: "split-right", label: "Open in this tab", run: () => openDoc(path, on, "split", true) },
       { icon: "folder", label: "Open in new tab", run: () => openDoc(path, on, "tab", true) }];
-    const save = { icon: "download", label: "Download", run: () => download(path, on) };
+    const save = { icon: "download", label: "Download", run: cx => download(path, on, cx) };
     if (PAGE.test(path)) return [copy,
       { icon: "globe", label: "Open in browser", run: cx => openAny(path, on, cx) },
       { icon: "file-text", label: "Show source", run: () => openDoc(path, on) }, save];
