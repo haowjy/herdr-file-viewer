@@ -281,7 +281,11 @@ export default class Viewer {
         this.sync(visit, cx);
         // A watch can invalidate inline images without changing the doc text.
         if (!on && visit.previewText === edit.value && visit.parts?.some(part => part.img)) this.images(visit, cx, true);
-        if (!edit.notText) return;
+        if (!edit.notText) {
+          // It reads as text now: drop what the external body showed.
+          if (visit.error || visit.size !== undefined) { visit.error = visit.size = undefined; cx.notify(); }
+          return;
+        }
       } else if (IMG.test(file)) {
         let img, error;
         try { img = await imageFor(file, on); }
@@ -292,10 +296,11 @@ export default class Viewer {
         if (changed) cx.notify();
         return;
       }
-      // Shown as an external file: its size, for the body.
+      // Shown as an external file: its size, for the body. The stamp is the one poll compares.
       let size, error;
       try {
         const [stamp] = await stamps([file], on);
+        if (current()) visit.stamp = stamp;
         if (stamp) size = Number(stamp.split(":")[0]); else error = "This file is gone";
       } catch (e) { error = `Can't read file: ${e.message ?? e}`; }
       if (!current() || (visit.size === size && visit.error === error)) return;

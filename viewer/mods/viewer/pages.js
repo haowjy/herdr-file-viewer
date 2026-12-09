@@ -14,6 +14,7 @@
 // labelled viewer.kind (server | tunnel), viewer.machine, viewer.port (the port on that machine) and,
 // on tunnels, viewer.local (the port on this Mac) and viewer.host (the far end), so `terminals()` is the one record of what
 // runs. A localhost link an agent printed gets a tunnel only. Nothing listens beyond 127.0.0.1.
+import { randomUUID } from "crypto";
 import { exec, hc, home, run, notify, spaces, terminals, window } from "herdr";
 import { PAGE, basename, catCommand, sshTarget, stamps } from "./paths.js";
 import { cacheFor, cachedCopy } from "./image.js";
@@ -206,7 +207,7 @@ export async function download(file, on) {
     if (on && !source) notify({ title: "Downloading", body: `${on}:${file}`, timeout: 4000 });
     const dot = name.lastIndexOf("."), ext = dot > 0 ? name.slice(dot) : "";
     const r = await exec("sh", ["-c", DOWNLOAD, "download", `${home()}/Downloads`, name.slice(0, name.length - ext.length), ext,
-      `.${name}.${Date.now().toString(36)}.viewer-download`, source ?? "", on && !source ? await sshTarget(on) : "",
+      `.${randomUUID()}.viewer-download`, source ?? "", on && !source ? await sshTarget(on) : "",
       catCommand(file), stamp.split(":")[0]],
     { timeout: 600000 });
     if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file");
