@@ -4,7 +4,7 @@ import { Buffer } from "buffer";
 import { createHash, randomUUID } from "crypto";
 import { exists, mkdir, readFile, unlink, writeFile } from "fs/promises";
 import { exec, appHome, checking } from "herdr";
-import { dirname, normalize, expand, stamps, sshTarget, catCommand } from "./paths.js";
+import { dirname, normalize, expand, stamps, catArgv } from "./paths.js";
 import { python } from "./python.js";
 
 const DIR = "data/images";
@@ -144,11 +144,10 @@ export async function cacheFor(file, on, { ext = extension(file), stamp } = {}) 
   await fill(paths.local, async tmp => {
     // A video can take minutes to cross: Herdr's longest exec, not its 30 s default. The size
     // check catches a copy cut short.
-    const fetch = on ? 'ssh -o BatchMode=yes "$1" "$2" > "$3"' : 'cp -- "$2" "$3"';
-    const r = await exec("sh", ["-c", `${fetch} || exit 1
-[ "$(wc -c < "$3" | tr -d ' ')" = "$5" ] || { echo "The file changed while it copied" >&2; exit 1; }
-mv -- "$3" "$4"`,
-      "doc", on ? await sshTarget(on) : "", on ? catCommand(file) : file, tmp, paths.local, stamp.split(":")[0]], { timeout: 600000 });
+    const r = await exec("sh", ["-c", `tmp=$1 dest=$2 size=$3; shift 3
+"$@" > "$tmp" || exit 1
+[ "$(wc -c < "$tmp" | tr -d ' ')" = "$size" ] || { echo "The file changed while it copied" >&2; exit 1; }
+mv -- "$tmp" "$dest"`, "doc", tmp, paths.local, stamp.split(":")[0], ...await catArgv(file, on)], { timeout: 600000 });
     if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file here");
   }, { published: true });
   return paths;

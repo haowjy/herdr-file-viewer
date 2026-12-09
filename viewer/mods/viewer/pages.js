@@ -16,7 +16,7 @@
 // runs. A localhost link an agent printed gets a tunnel only. Nothing listens beyond 127.0.0.1.
 import { randomUUID } from "crypto";
 import { exec, hc, home, run, notify, spaces, terminals, window } from "herdr";
-import { PAGE, basename, catCommand, sshTarget, stamps } from "./paths.js";
+import { PAGE, basename, catArgv, sshDestination, stamps } from "./paths.js";
 import { cacheFor, cachedCopy } from "./image.js";
 import { python, pythonSource } from "./python.js";
 
@@ -84,7 +84,7 @@ const READY = "viewer-tunnel-ready";
 async function tunnel(on, port, host) {
   const up = served().find(t => t.kind === "tunnel" && t.on === on && t.port === port && t.host === host);
   if (up) return up.local;
-  const target = await sshTarget(on);
+  const destination = await sshDestination(on);
   const local = await pickPort(port);
   const addr = await start(["--name", `viewer-tun-${slug(on)}-${port}`.slice(0, 32), "--label", "viewer.kind=tunnel", "--label", `viewer.machine=${on}`,
     "--label", `viewer.port=${port}`, "--label", `viewer.local=${local}`, "--label", `viewer.host=${host}`,
@@ -95,7 +95,7 @@ async function tunnel(on, port, host) {
     // ssh listens on the local port before it opens the session, so the remote command's
     // READY line means the tunnel answers; ExitOnForwardFailure ends ssh when it can't listen.
     "--", "ssh", "-o", "IgnoreUnknown=ChannelTimeout", "-o", `ChannelTimeout=global=${IDLE}`,
-    "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `127.0.0.1:${local}:${host}:${port}`, target,
+    "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `127.0.0.1:${local}:${host}:${port}`, ...destination,
     `echo ${READY}; exec cat >/dev/null`]);
   // hc wait sees only output printed after it starts. ssh's handshake outlasts the wait's start,
   // but if the line came first the wait times out, and the read below still finds it.
@@ -178,19 +178,20 @@ export async function openExternal(file, on) {
 // it and are hard-linked to the first free `name.ext`, `name (1).ext`, … (a link never replaces
 // a file, so two downloads can't take the same name), so a killed copy leaves nothing under a
 // real name. Temp files a killed Herdr left are cleared after an hour by the next download.
-// $1 Downloads, $2 name, $3 extension, $4 temp, $5 source here or "", $6 ssh target, $7 its cat, $8 size.
-const DOWNLOAD = String.raw`mkdir -p "$1" && cd "$1" || exit 1
+// $1 Downloads, $2 name, $3 extension, $4 temp, $5 size, then the program that prints the bytes.
+const DOWNLOAD = String.raw`dir=$1 base=$2 ext=$3 tmp=$4 size=$5; shift 5
+mkdir -p "$dir" && cd "$dir" || exit 1
 find . -maxdepth 1 -name '.*.viewer-download' -mmin +60 -exec rm -f {} + 2>/dev/null
-trap 'rm -f "$4"' EXIT
+trap 'rm -f "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-if [ -n "$5" ]; then cp -- "$5" "$4"; else ssh -o BatchMode=yes "$6" "$7" > "$4"; fi || exit 1
-[ "$(wc -c < "$4" | tr -d ' ')" = "$8" ] || { echo "The file changed while it downloaded" >&2; exit 1; }
-name="$2$3" i=0
-until ln -- "$4" "$name" 2>/dev/null; do
-  i=$((i+1)); [ "$i" -gt 999 ] && { echo "No free name for $2$3" >&2; exit 1; }
-  name="$2 ($i)$3"
+"$@" > "$tmp" || exit 1
+[ "$(wc -c < "$tmp" | tr -d ' ')" = "$size" ] || { echo "The file changed while it downloaded" >&2; exit 1; }
+name="$base$ext" i=0
+until ln -- "$tmp" "$name" 2>/dev/null; do
+  i=$((i+1)); [ "$i" -gt 999 ] && { echo "No free name for $base$ext" >&2; exit 1; }
+  name="$base ($i)$ext"
 done
-printf '%s/%s' "$1" "$name"`;
+printf '%s/%s' "$dir" "$name"`;
 
 const downloading = new Set();
 
@@ -203,12 +204,11 @@ export async function download(file, on) {
   try {
     const stamp = (await stamps([file], on))[0];
     if (!stamp) throw new Error("No such file");
-    const source = on ? await cachedCopy(file, on, stamp) : file;
-    if (on && !source) notify({ title: "Downloading", body: `${on}:${file}`, timeout: 4000 });
+    const cached = on ? await cachedCopy(file, on, stamp) : null;
+    if (on && !cached) notify({ title: "Downloading", body: `${on}:${file}`, timeout: 4000 });
     const dot = name.lastIndexOf("."), ext = dot > 0 ? name.slice(dot) : "";
     const r = await exec("sh", ["-c", DOWNLOAD, "download", `${home()}/Downloads`, name.slice(0, name.length - ext.length), ext,
-      `.${randomUUID()}.viewer-download`, source ?? "", on && !source ? await sshTarget(on) : "",
-      catCommand(file), stamp.split(":")[0]],
+      `.${randomUUID()}.viewer-download`, stamp.split(":")[0], ...await catArgv(cached ?? file, cached ? null : on)],
     { timeout: 600000 });
     if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file");
     const saved = r.stdout;

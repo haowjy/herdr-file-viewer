@@ -125,9 +125,12 @@ Solid arrows are imports. Dotted arrows are the wake path below.
   sets `SavedFile.notText` and the Viewer shows the external body; nothing else branches on
   file kind (`viewer-files` repeats only `PAGE`, since it can't import the core).
 - **Files leave by copy** (`pages.js` `openExternal` and `download`, `image.js` `cacheFor`):
-  a remote file's bytes come over `ssh <target> cat`, never `hc exec`, which keeps only the first
-  8 MB a program prints and stops it within 10 minutes; each copy is checked against the stamped
-  size before it takes its name.
+  a remote file's bytes come through `catArgv` in `paths.js`, never `hc exec`, which keeps only
+  the first 8 MB a program prints and stops it within 10 minutes. `catArgv` reaches the machine
+  the way `hc` does, from `hc machine ls --json`: a `via` machine's `target` is an sh line given
+  the remote `cat` as its last argument; any other `target` goes to ssh, `host:port` split into
+  `-p`. Tunnels use the same ssh parse (`sshDestination`) but need ssh's `-L`, so they don't
+  work on a `via` machine. Each copy is checked against the stamped size before it takes its name.
 - **Pages** (`pages.js`) open local HTML with the system opener. A remote page goes
   through that machine's page server (`server.py`) and an ssh tunnel, both Herdr terminals with
   `viewer.*` labels, so `terminals()` is the only record of what runs and every view reads the
@@ -151,7 +154,7 @@ for its stdin, and the page server is a terminal started with `hc run`.
 | The mods (QuickJS in Herdr's VM) | Mac | while Herdr runs |
 | Folder watches (`watchFolder`) | Mac, local folders only | while a view lists or shows the folder |
 | `stamps.py`, `list`, `isFile`, `notes.py`, remote save (`save.py`), paste receive (`receive.py`) | `on` the file's machine | one call; local Notes create, search and `space.json` use `fs/promises`, and a local paste receives inside `paste.py` |
-| A file copy (`ssh <target> cat`): remote images, Open in default app, Download | Mac, `cat` on the file's machine | one copy, on a click or a shown image; at most 10 minutes |
+| A file copy (`catArgv`: ssh or the machine's `--via` line, then `cat`): remote images, Open in default app, Download | Mac, `cat` on the file's machine | one copy, on a click or a shown image; at most 10 minutes |
 | Picker `build` / `search` / `browse` (`picker.py`) | the focused terminal's machine, Mac or `on` | one call; Herdr may kill a build when the picker closes |
 | `paste.py` reading the clipboard | Mac | one paste |
 | `mmdc`, `curl` (image URLs), `open` / `xdg-open` (local files, external files, `mailto:`), `open -R` (a download) | Mac | one call; http(s) URLs open through `cx.open_url`, mermaid.ink through `fetch` |

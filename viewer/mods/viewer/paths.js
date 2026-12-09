@@ -54,15 +54,32 @@ export async function homeOf(on) {
   }
   return homes.get(on);
 }
-/** That machine's ssh destination. A file's bytes and a tunnel go over ssh: `hc exec` keeps only
- *  the first 8 MB a program prints and ends it after 60 s at most 600. */
-export async function sshTarget(on) {
-  const m = JSON.parse((await hc(["machine", "ls", "--json"])).stdout).machines.find(x => x.name === on);
+// How `hc` reaches a machine (`hc machine ls`): `target` is an ssh destination (`vps`,
+// `can@10.0.0.7:2222`, a Host from ~/.ssh/config) or, when `via` is set, an sh line that runs
+// the shell line it is given as its last argument on that machine.
+async function machine(on) {
+  const r = await hc(["machine", "ls", "--json"]);
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "hc machine ls failed");
+  const m = JSON.parse(r.stdout).machines.find(x => x.name === on);
   if (!m) throw new Error(`No machine ${on}`);
-  return m.target;
+  return m;
 }
-/** `cat` of that file, as the command line ssh hands to the remote shell. */
-export const catCommand = file => `cat -- '${String(file).replace(/'/g, "'\\''")}'`;
+/** ssh's arguments for a target: ssh reads no `host:port`, so the port goes in -p. */
+function sshArgs(target) {
+  const m = /^(.+):(\d+)$/.exec(target);
+  if (!m || (m[1].includes(":") && !/^(.*@)?\[.*\]$/.test(m[1]))) return [target];
+  return ["-p", m[2], m[1].replace(/\[(.*)\]$/, "$1")];
+}
+/** The ssh destination arguments for that machine, for a tunnel. */
+export const sshDestination = async on => sshArgs((await machine(on)).target);
+/** A program and arguments that print a file's bytes here: `cat` on this computer, else the
+ *  machine's transport. `hc exec` keeps only the first 8 MB a program prints, so bytes go the
+ *  way hc itself reaches the machine: its `--via` line, or ssh. */
+export async function catArgv(file, on) {
+  if (!on) return ["cat", "--", file];
+  const m = await machine(on), cat = `cat -- '${String(file).replace(/'/g, "'\\''")}'`;
+  return m.via ? ["sh", "-c", `${m.target} "$1"`, "via", cat] : ["ssh", "-o", "BatchMode=yes", ...sshArgs(m.target), cat];
+}
 
 /** `~/x` → absolute, on that machine. */
 export async function expand(path, on) {
