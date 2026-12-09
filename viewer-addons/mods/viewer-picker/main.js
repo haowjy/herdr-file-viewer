@@ -2,31 +2,42 @@
 // viewer's picker. Spaces with something that needs you come first, quiet spaces (no agent
 // running) fold into "earlier". Type to filter, ↑/↓ and Enter to go, ctrl+d to close a tab,
 // Esc to leave. Last rows: new work (a tab here, a space on this computer or on each connected
-// machine), then "Search docs for '…'". Typing or pasting a path or localhost URL goes
-// straight to the viewer's picker with that text.
+// machine), then the viewer's doc picker: empty, or searching for the typed text. Typing or
+// pasting a path or URL goes straight to the doc picker with that text.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared, window } from "herdr";
 
-// Text that names a doc rather than a tab: a path (~/, /, ./, ../, or ending in a doc name) or a
-// URL. Leading spaces and a quote are skipped, as a path copied from a terminal often has them.
-const DOC_TARGET = /^(?:~\/|\.{0,2}\/|https?:\/\/|(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d|\S+\.(?:md|mdx|markdown|html?)$)/i;
-const isDocTarget = (text) => DOC_TARGET.test(text.trimStart().replace(/^["'`]/, ""));
+// Text that names a doc rather than a tab: a path (~/, /, ./, ../) or a URL with something after
+// its scheme. A bare file name stays a filter, so it can still find a viewer tab by that name.
+const DOC_TARGET = /^(?:~\/|\.{0,2}\/|https?:\/\/\S|(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d)/i;
 // The viewer's picker, as mod.open:viewer opens it (viewer/mod.json's overlay), with this text in
-// its box. The viewer normalizes it the way its own Cmd-V does.
+// its box ("" opens it empty).
 const toDocs = (query) => openOverlay({ mod: "viewer", kind: "popup", at: "top", offset: 40, width: 720, height: 0.6, props: { query } });
 
+// Copy and paste as in the viewer's one-line inputs (viewer/mods/viewer/shortcuts.js, which a mod
+// can't import): a paste joins a terminal's hard-wrapped lines and drops surrounding quotes.
 const LINE = "ViewerPickerInput";
+const COPY = "ViewerPickerCopy";
 const PASTE = "ViewerPickerPaste";
 let bound = false;
-function bindPaste(cx) {
+function bindClipboard(cx) {
   const platform = window()?.platform;
   if (bound || !platform) return;
-  const paste = (keystroke) => ({ keystroke, context: `${LINE} > Input`, action: PASTE });
+  const mod = platform === "macos" ? "cmd" : "ctrl";
   // Same depth as the Input's own paste binding and registered after it, so this one wins.
-  cx.bind_keys(platform === "macos" ? [paste("cmd-v")] : [paste("ctrl-v"), paste("ctrl-shift-v")]);
+  const bindings = [{ keystroke: `${mod}-v`, context: `${LINE} > Input`, action: PASTE }];
+  if (platform !== "macos") bindings.push(
+    { keystroke: "ctrl-shift-c", context: LINE, action: COPY },
+    { keystroke: "ctrl-shift-v", context: `${LINE} > Input`, action: PASTE },
+  );
+  cx.bind_keys(bindings);
   bound = true;
+}
+function oneLine(text) {
+  const joined = text.replace(/[^\S\r\n]*[\r\n]+[^\S\r\n]*/g, "").trim();
+  return joined.match(/^(["'`])(.*)\1$/s)?.[2] ?? joined;
 }
 
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
@@ -67,14 +78,14 @@ export default class Picker extends View {
   init(_props, cx) {
     this.filter = "";
     this.input = InputState.new({ placeholder: "Go to a tab, space or agent…" });
-    bindPaste(cx);
+    bindClipboard(cx);
     this.input.on("change", (_e, cx) => {
       this.filter = this.input.value();
-      if (isDocTarget(this.filter)) return this.toDocs(this.filter);
-      // A filter no tab matches selects "Search docs".
+      if (DOC_TARGET.test(this.filter)) return this.toDocs(this.filter);
+      // A filter no tab matches selects the docs row.
       const pickable = this.rows().filter(r => r.kind !== "head");
       const tab = pickable.findIndex(r => r.kind === "ctx");
-      this.at = !this.filter ? 0 : tab >= 0 ? tab : pickable.findIndex(r => r.kind === "docs");
+      this.at = !this.filter.trim() ? 0 : tab >= 0 ? tab : pickable.findIndex(r => r.kind === "docs");
       cx.notify();
     });
     this.input.on("submit", (_e, cx) => this.go(this.rows().filter(r => r.kind !== "head")[this.at], cx));
@@ -94,26 +105,21 @@ export default class Picker extends View {
     });
   }
 
+  // Once: a second change, click or Enter can arrive before the overlay unmounts.
   close() {
+    if (this.closed) return false;
+    this.closed = true;
     closeOverlay(props().overlay);
+    return true;
   }
 
   // Closed first, so the viewer's picker reads the pane under this popup as the one in focus.
   toDocs(query) {
-    this.close();
-    toDocs(query);
-  }
-
-  // A pasted path or URL goes to the viewer as copied; any other paste is the input's own.
-  paste(cx) {
-    const text = cx.read_from_clipboard();
-    if (!text || !isDocTarget(text)) return;
-    cx.stop_propagation();
-    this.toDocs(text);
+    if (this.close()) toDocs(query);
   }
 
   rows() {
-    const f = this.filter.toLowerCase();
+    const f = this.filter.trim().toLowerCase();
     const all = agents();
     const live = terminals().filter((x) => x.state === "live");
     const teamOf = (addrs) => {
@@ -147,7 +153,7 @@ export default class Picker extends View {
     out.push({ kind: "new" });
     out.push({ kind: "space", machine: null });
     for (const m of this.machines) out.push({ kind: "space", machine: m });
-    if (this.filter.trim()) out.push({ kind: "docs" });
+    out.push({ kind: "docs" });
     return out;
   }
 
@@ -160,7 +166,7 @@ export default class Picker extends View {
       cx.notify();
       return;
     }
-    if (r.kind === "docs") return this.toDocs(this.filter);
+    if (r.kind === "docs") return this.toDocs(this.filter.trim());
     this.close();
     if (r.kind === "ctx") run("tab.select", { id: r.ctx.id });
     else if (r.kind === "new") run("tab.new");
@@ -268,7 +274,7 @@ export default class Picker extends View {
           .hover((s) => s.bg(t.hover))
           .on_click(() => this.go(r))
           .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none())
-          .child(div().flex_1().min_w(0).truncate().child(`Search docs for '${this.filter.trim()}'`));
+          .child(div().flex_1().min_w(0).truncate().child(this.filter.trim() ? `Search docs for '${this.filter.trim()}'` : "Open docs: what this terminal printed, running servers"));
       }
       const who = r.mine.map((a) => a.program?.name ?? "agent").join(" · ");
       const here = r.w.active && r.ctx.active;
@@ -302,7 +308,7 @@ export default class Picker extends View {
       .text_size(13)
       .on_key_down((e, cx) => {
         const k = e.key;
-        if (k === "escape") return this.close();
+        if (k === "escape") { this.close(); return; }
         if (k === "down") this.at = (this.at + 1) % pickable.length;
         else if (k === "up") this.at = (this.at + pickable.length - 1) % pickable.length;
         else if (k === "d" && e.modifiers.control) {
@@ -318,7 +324,17 @@ export default class Picker extends View {
       .child(
         h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
           .key_context(LINE)
-          .on_action(PASTE, (_e, cx) => this.paste(cx))
+          .on_action(COPY, (_e, cx) => {
+            cx.stop_propagation();
+            const { start, end } = this.input.selected_range();
+            if (start !== end) cx.write_to_clipboard(this.input.value().slice(Math.min(start, end), Math.max(start, end)));
+          })
+          .on_action(PASTE, (_e, cx) => {
+            const text = cx.read_from_clipboard();
+            if (!text) return; // not text (an image): the input's own paste handles it
+            cx.stop_propagation();
+            this.input.replace(oneLine(text));
+          })
           .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
           .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground)),
       )

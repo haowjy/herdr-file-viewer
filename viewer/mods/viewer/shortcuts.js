@@ -63,7 +63,7 @@ export function clipboardShortcuts(el, { copy, paste } = {}) {
 // Text copied from a terminal often arrives hard-wrapped with an indent, as an agent's TUI
 // prints a long path ("…/meridian-flow\n  -docs/…"), or quoted. A one-line input would keep
 // the indent, so a paste drops each line break with the spaces around it, then the quotes.
-export function oneLine(text) {
+function oneLine(text) {
   const joined = text.replace(/[^\S\r\n]*[\r\n]+[^\S\r\n]*/g, "").trim();
   return joined.match(/^(["'`])(.*)\1$/s)?.[2] ?? joined;
 }
