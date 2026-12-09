@@ -1,6 +1,6 @@
 # State machine: the picker's project index
 
-The list of doc paths Cmd-Shift-I searches, on the machine of the focused terminal (or the active
+The list of doc paths the doc picker searches (Cmd-Shift-I, or a search Cmd-P hands it with the addons), on the machine of the focused terminal (or the active
 space). It has two halves: what one open picker holds (`Picker.index`,
 `viewer/mods/viewer/picker.js:460`) and the index file on that machine
 (`~/.cache/herdr-viewer/picker/index-v1-<key>`, written by `build` in `picker.py`,

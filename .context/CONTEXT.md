@@ -7,9 +7,9 @@ machines: [state-machines/index.md](state-machines/index.md).
 
 ## Two pieces
 
-`viewer/mods/viewer/` is the core and needs nothing else. `viewer-addons/` holds four clones of
-Herdr 0.1.20 mods (`viewer-files` from `files`, `viewer-tabs` from `sheet-tabs`,
-`viewer-new-menu` from `new-menu`, `viewer-pane` from `sheet-pane`) and `dock-main.json`, a clone of the `main` layout. A mod
+`viewer/mods/viewer/` is the core and needs nothing else. `viewer-addons/` holds five clones of
+Herdr mods (0.1.20: `viewer-files` from `files`, `viewer-tabs` from `sheet-tabs`,
+`viewer-new-menu` from `new-menu`, `viewer-pane` from `sheet-pane`; 0.1.21: `viewer-picker` from `picker`) and `dock-main.json`, a clone of the `main` layout. A mod
 can't import another mod's files, so the addons reach the core only through these seams, and
 each one is a contract both sides must change together:
 
@@ -19,6 +19,7 @@ each one is a contract both sides must change together:
 | VM mailbox `globalThis[Symbol.for("viewer.open-panel")] = {path, on, space}` | `viewer-files` click → `PanelDoc.render` | the key or shape changes on one side. Every mod runs in one VM, so the global is shared; `PanelDoc` takes it once and deletes it, and a restart can't replay it |
 | VM global `globalThis[Symbol.for("viewer.notes-popout")]` = the Notes window's overlay id | `NotesWindow` (`notes.js`) → `viewer-tabs`' `notes` command, which closes it or opens one | the key changes on one side. The window sets it on open and deletes it on close; a restart clears it with the window |
 | `openOverlay({mod: "viewer", props})` | `viewer-files` (`menu`, `open`), `viewer-tabs` (`notes` window, key `viewer-notes`) → `main.js` dispatch | the props names in `main.js` change, or a menu's row count (4 for a file, 3 for a folder) changes without the caller's popup height (`rows * 30 + 8`) |
+| `openOverlay({mod: "viewer", kind: "popup", at: "top", …, props: {query}})` | `viewer-picker` (Cmd-P) hand-off → `Picker` with that text, run through `oneLine` and searched from `start` | the picker drops `query`, `oneLine` stops being the one paste normalization, or `viewer/mod.json`'s overlay size changes without the clone's copy (`mod.open` takes no props, so the clone repeats it) |
 | `tab.new` / `pane.split` with `mod: "viewer"` | `viewer-new-menu` Doc… and the `viewer-pane` header button (`{dir, on, empty: true}`), `viewer-files` folder double-click (`{dir, on}`) → `DocTab` | the props drift from `DocTab.toTab()` in `doc-tab.js` |
 | `${appHome()}/mods/viewer/paste.py` | `viewer-files/clipboard.js` → the core's paste helper | `paste.py`'s arguments or output change, or `receive.py` leaves its folder |
 | `mods/viewer/icons/file-text.svg` | `viewer-new-menu`, `viewer-pane` | the icon is renamed |

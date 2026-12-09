@@ -1,4 +1,8 @@
 {
+  "global": {
+    "cmd-p": "mod.open:viewer-picker",
+    "ctrl-shift-k": "mod.open:viewer-picker"
+  },
   "layout:dock-main": {
     "ctrl-shift-j": "viewer-tabs.notes",
     "cmd-shift-j": "viewer-tabs.notes"

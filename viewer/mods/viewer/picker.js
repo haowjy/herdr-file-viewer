@@ -1,4 +1,5 @@
 // The open popup: docs, pages and localhost URLs the focused terminal printed, newest first.
+// `query` (from the addons' Cmd-P picker) starts it with that text, normalized like a paste.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { focused, panes, spaces, hc, exec, theme, checking, closeOverlay, terminalRows, window, notify, readTextFile, appHome } from "herdr";
@@ -8,12 +9,12 @@ import { openHere } from "./doc-tab.js";
 import { runningRows } from "./serving.js";
 import { iconFor } from "./ui.js";
 import { python } from "./python.js";
-import { bindShortcuts, inputClipboard } from "./shortcuts.js";
+import { bindShortcuts, inputClipboard, oneLine } from "./shortcuts.js";
 
 const PATH = /(?:~|\.{0,2})?\/?[\w@.+~-]+(?:\/[\w@.+-]+)*\.(?:md|mdx|markdown|html?)(?![\w/])/gi;
 const URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?![:\w<])[^\s)"'<>\]]*/gi; // not "localhost:<port>"
 const SCROLLBACK_ROWS = 3000;
-// Folders Cmd-Shift-I indexes besides the focused terminal's folder and the space folders on that
+// Folders the picker indexes besides the focused terminal's folder and the space folders on that
 // machine, unless settings.json sets viewer.index.roots.
 const DEFAULT_ROOTS = ["~/.meridian/git/*"];
 
@@ -139,6 +140,7 @@ export default class Picker {
     this.at = 0; this.filter = ""; this.results = []; this.queryId = 0;
     this.status = terminal ? "Reading the terminal…" : "Search project docs, or type a path";
     this.input = InputState.new({ placeholder: "Search docs, or type a path (~/…)" });
+    if (p.query) this.input.set_value(oneLine(p.query)); // searched from start, like typing
     bindShortcuts(cx);
     this.input.on("change", (_e, cx) => this.refresh(cx));
     this.input.on("submit", (_e, cx) => this.choose(this.results[this.at], "enter", cx));
@@ -152,6 +154,7 @@ export default class Picker {
   start(cx) {
     const { terminal, cwd } = this;
     if (checking()) return;
+    if (this.input.value()) this.refresh(cx);
     if (terminal) cx.spawn(async cx => {
       try {
         const matches = await candidates(await printedLines(terminal, cx), cx);
@@ -201,10 +204,11 @@ export default class Picker {
     });
   }
 
-  // Keep the path verbatim: even a trailing space can be part of a folder name.
+  // Keep the path verbatim: even a trailing space can be part of a folder name. `./` and `../`
+  // are from the focused folder.
   pathQuery(q) {
     if (q === "~") return { folder: "~/", prefix: "" };
-    if (!q.startsWith("~/") && !q.startsWith("/")) return null;
+    if (!/^(?:~|\.{1,2})?\//.test(q) || (q.startsWith(".") && !this.cwd)) return null;
     const cut = q.lastIndexOf("/") + 1;
     return { folder: q.slice(0, cut), prefix: q.slice(cut) };
   }
@@ -215,9 +219,10 @@ export default class Picker {
     const pq = this.pathQuery(this.filter), query = this.filter.trim();
     this.results = []; this.at = 0;
     const index = this.index;
-    if (/^https?:\/\/\S+$/i.test(query)) {
+    const url = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d/i.test(query) ? `http://${query}` : query;
+    if (/^https?:\/\/\S+$/i.test(url)) {
       // A pasted URL is its own row: Enter opens it in the browser, through a tunnel when it's localhost on a remote machine.
-      this.results = targetRows([query]); this.status = "";
+      this.results = targetRows([url]); this.status = "";
       cx.notify();
       return;
     }
@@ -264,7 +269,7 @@ export default class Picker {
   // One listing per folder while the picker is open; typing filters it here. Only a folder
   // too big for one page goes back to that machine for each prefix, the empty one included.
   async browse(typed, prefix) {
-    const folder = await expand(typed, this.on);
+    const folder = await this.absolute(typed);
     let listing = this.listing;
     if (listing?.folder !== folder) {
       listing = this.listing = { folder, page: pickerExec(this.on, "browse", folder) };
@@ -272,6 +277,10 @@ export default class Picker {
     }
     const page = await listing.page;
     return { ...(page.partial ? await pickerExec(this.on, "browse", folder, prefix) : page), folder };
+  }
+
+  absolute(path) {
+    return path.startsWith(".") ? normalize(`${this.cwd}/${path}`) : expand(path, this.on);
   }
 
   close() {
@@ -287,7 +296,7 @@ export default class Picker {
     if (!this.pathQuery(q)) return;
     cx.spawn(async cx => {
       try {
-        const dir = normalize(await expand(q, this.on));
+        const dir = normalize(await this.absolute(q));
         if ((await exec("test", ["-d", dir], { on: this.on })).code !== 0) throw new Error("Not a folder");
         if (id === this.queryId) this.choose({ target: dir, dir: true }, "cmd", cx);
       } catch {

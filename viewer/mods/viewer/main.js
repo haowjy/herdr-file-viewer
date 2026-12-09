@@ -11,7 +11,8 @@
 // - diagram: a window to zoom and pan one Mermaid diagram ({image, w, h, title});
 // - open:    no view: open {path, on} as a click would, then close (HTML pages);
 // - nothing: the open popup (`mod.open:viewer`): what the focused terminal printed;
-//            Enter opens in this tab, ⌘Enter in a new one.
+//            Enter opens in this tab, ⌘Enter in a new one. With `query` (the addons' Cmd-P
+//            picker hands over a path, URL or search), it starts with that text.
 // HTML pages and localhost URLs open in the browser; on another machine through an ssh tunnel.
 import { View, div } from "gpui-kit";
 import { props, closeOverlay, theme } from "herdr";

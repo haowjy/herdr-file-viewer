@@ -1,6 +1,6 @@
 # Viewer addons
 
-Four small clones of Herdr's own panels, plus a cloned layout that uses them. They give the file viewer entry points: clicking a text file or image opens it inside the Files panel, right-clicking offers a viewer menu, and the tab bar's `+` menu gains a **Doc…** row that opens a blank viewer, and hovering a pane shows a viewer button that opens a blank viewer beside it. The core `viewer/` piece must be installed; these addons are optional. Like the core, they run on macOS and Linux only; Windows is not supported.
+Five small clones of Herdr's own panels, plus a cloned layout that uses them. They give the file viewer entry points: clicking a text file or image opens it inside the Files panel, right-clicking offers a viewer menu, the tab bar's `+` menu gains a **Doc…** row that opens a blank viewer, hovering a pane shows a viewer button that opens a blank viewer beside it, and Cmd-P goes to docs as well as tabs. The core `viewer/` piece must be installed; these addons are optional. Like the core, they run on macOS and Linux only; Windows is not supported.
 
 ![Viewer addons](preview.png)
 
@@ -10,6 +10,7 @@ Four small clones of Herdr's own panels, plus a cloned layout that uses them. Th
 - The Files panel lists the focused pane's folder, folders first, with Git marks. Clicking a file sends it to the panel’s viewer (`files-doc`), which displays text and images and offers Open in default app and Download for anything else (PDFs, video, binaries); clicking an `.html` / `.htm` file opens the browser. Clicking a folder expands it; double-clicking opens that folder in a viewer pane beside yours, just like a doc.
 - Click the **Files** header, then Ctrl-V / Ctrl-Shift-V (Cmd-V on macOS) to save an image or copy files from the clipboard into the folder named in the header. This is the root of the Files list, even when rows below it are expanded. The last saved file is selected. This works on remote folders too; it does not use terminal paste.
 - Right-clicking a file in that panel opens a four-row popup in consistent Copy → Open → Manage order: **Copy path**, then **Open in this tab** / **Open in new tab** (or **Open in browser** / **Show source** for an HTML file), then **Download**. A folder's popup has the first three.
+- Cmd-P (Ctrl-Shift-K) opens `viewer-picker`, Herdr's Go to… picker with one more last row, **Search docs for '…'**, under the new-tab and new-space rows whenever the box has text. Typing or pasting a path or localhost URL replaces it with the viewer's doc picker holding that text.
 - The layout (`dock-main`) is Herdr's current `main` sheet: sidebar with Spaces, Agents and per-space Notes (`ctrl-shift-j` / `cmd-shift-j` toggles the floating Notes popout), rounded pane sheet, and a Files/Changes panel whose `panel-body` stack holds `files`, `files-doc` (with Pop out and Open as tab) and `changes`.
 
 ## How it behaves
@@ -20,6 +21,7 @@ Four small clones of Herdr's own panels, plus a cloned layout that uses them. Th
 - `viewer-tabs` opens `viewer-new-menu` from `+` at 250×543 px instead of the shipped `new-menu`, and treats `files-doc` as part of `files` so the Files button stays lit and per-space panel memory doesn't snap back. Everything else about the tab bar is unchanged.
 - `viewer-new-menu` reads the folder from the focused pane, falling back to the focused terminal's cwd or the active space's folder, on that machine. **Doc…** calls `tab.new` with `mod: "viewer"` and `{dir, on, empty: true}`, making a blank viewer in that folder. The folder is read at click time, before `tab.new` changes focus.
 - `viewer-pane` adds a viewer button before split, zoom and close in the pane header. It calls `pane.split` right of that pane with `mod: "viewer"` and `{dir, on, empty: true}`: the pane's folder on the pane's machine, from the `machine/` prefix of a remote pane's id (a mod pane has no folder, so the active space's).
+- `viewer-picker` behaves as Herdr's `picker` for tabs, spaces and agents, and never searches docs itself (no index, no remote call, no timer beyond the shipped one). When the box's text starts with `~/`, `/`, `./`, `../`, `http(s)://` or `localhost:<port>` (also `127.0.0.1` / `0.0.0.0`), or is one word ending in `.md`, `.mdx`, `.markdown`, `.html` or `.htm`, it closes and opens the viewer with `openOverlay({ mod: "viewer", kind: "popup", at: "top", offset: 40, width: 720, height: 0.6, props: { query } })`; the **Search docs** row does the same with any text, and is selected when no tab matches. It closes before opening, so the viewer's picker reads the pane under it as focused; keys typed during the hand-off land in the new box. Cmd-V (Ctrl-V / Ctrl-Shift-V off macOS) is bound in its own `ViewerPickerInput > Input` context: a paste that looks like a path or URL after leading spaces and a quote goes to the viewer as copied, and the viewer joins wrapped lines and drops quotes with the same `oneLine` its own paste uses; any other paste is the input's own. Enter in the viewer opens it, not the hand-off.
 - The layout is installed, not switched to. Pick it with `cmd-shift-l`; `ctrl-alt-shift-escape` always returns to Herdr's default.
 
 ## Built from
@@ -28,14 +30,17 @@ Four small clones of Herdr's own panels, plus a cloned layout that uses them. Th
 - `mods/viewer-tabs/main.js` — clone of `sheet-tabs` (0.1.20), including `sidebar.js` and the tab-foot SVGs. The `+` button opens `mod: "viewer-new-menu"`, and `shownPanel` treats `files-doc` as `files`. Window-control icons stay on the shipped `tabs` mod.
 - `mods/viewer-new-menu/main.js` — clone of `new-menu` (0.1.20). Adds `currentFolder()` and the Doc… row, and grows the menu height by 31px. It loads `mods/viewer/icons/file-text.svg` from the core piece.
 - `mods/viewer-pane/main.js` — clone of `sheet-pane` (0.1.20) with the viewer button (`viewerBeside`). Split, zoom and close icons still load from the shipped `pane` mod; the viewer icon from the core piece.
+- `mods/viewer-picker/main.js` — clone of `picker` (0.1.21): `isDocTarget`, `toDocs`, the `docs` row and the paste binding. Its spinner and search icons still load from the shipped `workspace-chrome` mod. The hand-off's popup size copies `viewer/mods/viewer/mod.json`'s overlay, because `mod.open` takes no props.
 - `layouts/dock-main.json` — clone of `main` (0.1.20). Uses `viewer-tabs` for the tab row, `viewer-pane` for pane headers, `viewer-files` for `files`, adds a `files-doc` viewer block (`{ panel: true }`) in `panel-body`, and adds a `notes` viewer block (`{ notes: true }`) under `agents` in `sidebar-lists`. Lists `viewer` in root `link_handlers` so the core mod's `link.js` handles Ctrl/Cmd-click on terminal doc paths (try `./notes.md:42`). The sheet, pane corners and layout options are inherited from `main`.
-- `keys.json` — adds `layout:dock-main` bindings (`ctrl-shift-j` / `cmd-shift-j` → `viewer-tabs.notes`).
+- `keys.json` — binds `cmd-p` and `ctrl-shift-k` globally to `mod.open:viewer-picker` (replacing Herdr's `mod.open:picker` on those keys; Ctrl-Shift-K is Herdr's picker key off macOS, and plain Ctrl-P stays the shell's), and adds `layout:dock-main` bindings (`ctrl-shift-j` / `cmd-shift-j` → `viewer-tabs.notes`). With these merged, the core's Cmd-Shift-I bind can go.
 - Entry points used: `openOverlay` with `mod: "viewer"`, `tab.new {mod:"viewer", props:{dir,on,empty:true}}`, `run("pane.split")`, `run("layout.select")`, `closeOverlay`. APIs: `exec`, `watchFolder`, `focused`, `panes`, `spaces`, `openOverlay`, `run`, `shared`, `setShared`, `theme`, `settings`.
 
 ## Watch out
 
-- These are clones of shipped code at version 0.1.20, recorded in each `mod.json` and the layout's `cloned_from`. Herdr replaces shipped mods and layouts at startup but leaves clones alone. After upgrading Herdr, re-clone and redo these changes to pick up newer shipped code.
-- Names must stay unique. If `viewer-tabs`, `viewer-files`, `viewer-new-menu`, `viewer-pane` or `dock-main` already exist, rename every reference together: the layout's `mod` values, `openOverlay` mod names and the mods' own asset paths.
+- These are clones of shipped code at version 0.1.20 (`viewer-picker`: 0.1.21), recorded in each `mod.json` and the layout's `cloned_from`. Herdr replaces shipped mods and layouts at startup but leaves clones alone. After upgrading Herdr, re-clone and redo these changes to pick up newer shipped code.
+- Herdr's own picker still opens from the Terminals layout's space chip (`terminals-bar`) and search button (`workspace-chrome`); only the keys open the clone. Routing those too would mean cloning those mods and the Terminals layout for one click.
+- `viewer-picker`'s hand-off popup size must stay in step with the `overlay` in the core's `mod.json`.
+- Names must stay unique. If `viewer-tabs`, `viewer-files`, `viewer-new-menu`, `viewer-pane`, `viewer-picker` or `dock-main` already exist, rename every reference together: the layout's `mod` values, `openOverlay` mod names and the mods' own asset paths.
 - The mailbox lives in the VM so a panel mounting for the first time gets the click and a restart cannot replay it.
 - A popup needs its height up front. The viewer's `menu` mode draws four rows for a file and three for a folder, and `viewer-files` sizes its popup to `rows * 30 + 8`; changing the menu's row count means changing both.
 - The Doc… row's and the pane button's props must stay in step with `DocTab.toTab()` in the core piece's `doc-tab.js`, or blank docs will behave differently depending on how they were opened.
@@ -43,7 +48,8 @@ Four small clones of Herdr's own panels, plus a cloned layout that uses them. Th
 
 ## Done when
 
-- `herdr-app check` passes for `mods/viewer-files`, `mods/viewer-tabs`, `mods/viewer-new-menu` and `mods/viewer-pane`.
+- `herdr-app check` passes for `mods/viewer-files`, `mods/viewer-tabs`, `mods/viewer-new-menu`, `mods/viewer-pane` and `mods/viewer-picker`.
+- Cmd-P (Ctrl-Shift-K) still goes to tabs, spaces and agents; typing `./`, `~/` or pasting `http://localhost:<port>/…` opens the doc picker with that text, where Enter opens it; any other text offers **Search docs for '…'**.
 - After switching to `dock-main`, the `+` menu shows Doc… and opens a blank viewer in the folder Files is looking at.
 - Clicking a text file, Markdown file, or image in the Files panel opens it inside the panel (`files-doc`), with the Files button staying lit; HTML opens in the browser; a PDF or video shows Open in default app and Download; double-clicking a folder opens it in a viewer pane beside the focused one.
 - Pasting into the focused Files list saves in its root folder and selects the new file. The same key still pastes normally in terminals.
