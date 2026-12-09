@@ -185,14 +185,16 @@ export function openExternal(file, on, cx) {
   });
 }
 
-// Copy into the Downloads folder under a name nothing holds: the bytes go to a hidden temp name beside
-// it and are hard-linked to the first free `name.ext`, `name (1).ext`, … (a link never replaces
-// a file, so two downloads can't take the same name), so a killed copy leaves nothing under a
-// real name. Temp files a killed Herdr left are cleared after an hour by the next download.
+// Copy into the Downloads folder under a name nothing holds: the bytes go to a temp file in
+// `.herdr-viewer-downloads`, the viewer's own hidden folder inside Downloads (the same disk, so publishing is one
+// link, not a second copy), and are hard-linked to the first free `name.ext`, `name (1).ext`, …
+// (a link never replaces a file, so two downloads can't take the same name), so a killed copy
+// leaves nothing under a real name. The next download clears temps a killed Herdr left there
+// after an hour; nothing else in Downloads is touched, whatever its name.
 // $1 Downloads, $2 name, $3 extension, $4 temp, $5 size, then the program that prints the bytes.
-const DOWNLOAD = String.raw`dir=$1 base=$2 ext=$3 tmp=$4 size=$5; shift 5
-mkdir -p "$dir" && cd "$dir" || exit 1
-find . -maxdepth 1 -name '.*.viewer-download' -mmin +60 -exec rm -f {} + 2>/dev/null
+const DOWNLOAD = String.raw`dir=$1 base=$2 ext=$3 stage=$1/.herdr-viewer-downloads size=$5; tmp=$stage/$4; shift 5
+mkdir -p "$stage" && cd "$dir" || exit 1
+find "$stage" -maxdepth 1 -type f -mmin +60 -exec rm -f {} + 2>/dev/null
 trap 'rm -f "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 "$@" > "$tmp" || exit 1
@@ -231,7 +233,7 @@ export function download(file, on, cx) {
       const dot = name.lastIndexOf("."), ext = dot > 0 ? name.slice(dot) : "";
       const dir = await downloadsDir();
       const r = await exec("sh", ["-c", DOWNLOAD, "download", dir, name.slice(0, name.length - ext.length), ext,
-        `.${randomUUID()}.viewer-download`, stamp.split(":")[0], ...await catArgv(cached ?? file, cached ? null : on)],
+        randomUUID(), stamp.split(":")[0], ...await catArgv(cached ?? file, cached ? null : on)],
       { timeout: 600000 });
       if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file");
       const saved = r.stdout;
