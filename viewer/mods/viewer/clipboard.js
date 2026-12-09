@@ -62,10 +62,10 @@ async function imageType(path) {
   return MIME[(/\.([a-z0-9]+)$/i.exec(path)?.[1] ?? "").toLowerCase()] ?? "image/png";
 }
 
-export async function copyImage(path, on, cx) {
+export async function copyImage(path, on) {
   let png = null;
   try {
-    let use = on ? (await cacheFor(path, on, cx)).local : path;
+    let use = on ? (await cacheFor(path, on)).local : path;
     let mime = await imageType(use);
     const mac = window()?.platform === "macos";
     // macOS's clipboard takes PNG here: convert anything else with sips.

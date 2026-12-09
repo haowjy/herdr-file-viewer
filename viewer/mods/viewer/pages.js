@@ -169,14 +169,14 @@ export async function openUrl(url, on, cx) {
 /** Open a file in its system app, like a page in the browser. A remote file is copied into
  *  this computer's cache first, since the system app can't read another machine's disk. */
 export function openExternal(file, on, cx) {
-  unowned(cx, async cx => {
+  unowned(cx, async () => {
     try {
       let at = file;
       if (on) {
         const [stamp] = await stamps([file], on);
         if (!stamp) throw new Error("No such file");
         if (!await cachedCopy(file, on, stamp)) notify({ title: "Downloading", body: `${on}:${file}`, timeout: 4000 });
-        at = (await cacheFor(file, on, cx, { stamp })).local;
+        at = (await cacheFor(file, on, { stamp, shared: true })).local;
       }
       await openInSystem(at);
     } catch (e) {

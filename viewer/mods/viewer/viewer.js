@@ -288,7 +288,7 @@ export default class Viewer {
         }
       } else if (IMG.test(file)) {
         let img, error;
-        try { img = await imageFor(file, on, cx); }
+        try { img = await imageFor(file, on); }
         catch (e) { error = `Can't load image: ${e.message ?? e}`; }
         if (!current()) return;
         const changed = visit.img?.path !== img?.path || visit.error !== error;
@@ -418,7 +418,7 @@ export default class Viewer {
       cx.notify();
     };
     const batch = batchNotify(cx, current, syncRefresh, 200);
-    return drawImages(sources, file, on, current, () => batch.mark(), cx)
+    return drawImages(sources, file, on, current, () => batch.mark())
       .finally(() => { if (current()) batch.flush(); else batch.cancel(); });
   }
 

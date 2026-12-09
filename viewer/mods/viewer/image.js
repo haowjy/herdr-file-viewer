@@ -4,7 +4,7 @@ import { Buffer } from "buffer";
 import { createHash, randomUUID } from "crypto";
 import { exists, mkdir, readFile, unlink, writeFile } from "fs/promises";
 import { exec, appHome, checking } from "herdr";
-import { dirname, normalize, expand, stamps, catArgv, unowned } from "./paths.js";
+import { dirname, normalize, expand, stamps, catArgv } from "./paths.js";
 import { python } from "./python.js";
 
 const DIR = "data/images";
@@ -97,12 +97,15 @@ const ensureDir = () => dirReady ??= mkdir(`${appHome()}/${DIR}`, { recursive: t
 
 // Write to a temp name, then publish under `local` with one rename (fs/promises has none,
 // so it costs a process). A writer that already runs one can publish too: `published`.
-// Each fill runs in a task no view owns and is shared while it runs: two views (or two Opens)
-// asking for the same file copy it once, and closing one doesn't strand the other.
+// A fill runs in its caller's task, so a preview's fetch stops with its view. One an Open
+// starts (`shared`: its caller runs in a task no view owns) is recorded while it runs, and any
+// later fill of the same path waits on it instead of copying again. Only those are recorded:
+// waiting on a view's fill would hang once that view closes and cancels it.
 const filling = new Map();
-function fill(local, write, cx, { published = false } = {}) {
-  let running = filling.get(local);
-  if (!running) filling.set(local, running = unowned(cx, async () => {
+async function fill(local, write, { published = false, shared = false } = {}) {
+  const running = filling.get(local);
+  if (running) return running;
+  const work = (async () => {
     if (await exists(local)) return;
     await ensureDir();
     const tmp = `${local}.${randomUUID()}`;
@@ -115,8 +118,10 @@ function fill(local, write, cx, { published = false } = {}) {
       await unlink(tmp).catch(() => {});
       throw error;
     }
-  }).finally(() => filling.delete(local)));
-  return running;
+  })();
+  if (!shared) return work;
+  filling.set(local, work);
+  return work.finally(() => filling.delete(local));
 }
 
 const stampedPath = (file, on, stamp, ext = extension(file)) => cachePath(digest(JSON.stringify([on ?? null, file, stamp])), ext);
@@ -129,8 +134,8 @@ export async function cachedCopy(file, on, stamp) {
 
 /** Copy a binary on a cache miss; return its absolute and app-home-relative paths.
  *  stamp: the file's "size:mtime" (null: missing) when the caller already has it.
- *  cx: an AsyncContext, to start the copy no view owns. */
-export async function cacheFor(file, on, cx, { ext = extension(file), stamp } = {}) {
+ *  shared: the caller runs in a task no view owns, so others may wait on its copy (see fill). */
+export async function cacheFor(file, on, { ext = extension(file), stamp, shared } = {}) {
   sweepCache(DIR);
   if (!on) {
     let bytes;
@@ -142,7 +147,7 @@ export async function cacheFor(file, on, cx, { ext = extension(file), stamp } = 
     }
     if (bytes) {
       const paths = cachePath(digest(bytes), ext);
-      await fill(paths.local, tmp => writeFile(tmp, bytes), cx);
+      await fill(paths.local, tmp => writeFile(tmp, bytes), { shared });
       return { ...paths, bytes };
     }
   }
@@ -157,22 +162,22 @@ export async function cacheFor(file, on, cx, { ext = extension(file), stamp } = 
 [ "$(wc -c < "$tmp" | tr -d ' ')" = "$size" ] || { echo "The file changed while it copied" >&2; exit 1; }
 mv -- "$tmp" "$dest"`, "doc", tmp, paths.local, stamp.split(":")[0], ...await catArgv(file, on)], { timeout: 600000 });
     if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not copy the file here");
-  }, cx, { published: true });
+  }, { published: true, shared });
   return paths;
 }
 
 /** { path (relative to app home, for image()), w, h }. `on` names the machine holding the file. */
-export async function imageFor(file, on, cx, stamp) {
-  return sized(await cacheFor(file, on, cx, { stamp }));
+export async function imageFor(file, on, stamp) {
+  return sized(await cacheFor(file, on, { stamp }));
 }
 
-export async function imageUrl(url, cx) {
+export async function imageUrl(url) {
   sweepCache(DIR);
   const paths = cachePath(digest(url), extension(new URL(url).pathname) || ".img");
   await fill(paths.local, async tmp => {
     const r = await exec("curl", ["-fsSL", "--max-time", "30", "-o", tmp, "-w", "%{content_type}", "--", url]);
     if (r.code !== 0 || !/^image\//.test(r.stdout)) throw new Error("No image at that URL");
-  }, cx);
+  });
   return sized(paths);
 }
 
@@ -185,7 +190,7 @@ export function forgetImages(file, on) {
 }
 
 /** Resolve a doc's `![alt](src)` parts, fetching misses sequentially. */
-export async function drawImages(parts, file, on, current, drawn, cx) {
+export async function drawImages(parts, file, on, current, drawn) {
   if (checking() || !current()) return;
   const images = parts.filter(s => s.img);
   const key = docKey(file, on), cached = docs.get(key) ?? new Map();
@@ -222,7 +227,7 @@ export async function drawImages(parts, file, on, current, drawn, cx) {
     try {
       let image = resolved.get(raw);
       if (!image) {
-        image = paths.has(raw) ? await imageFor(paths.get(raw), on, cx, stamped.get(paths.get(raw))) : await imageUrl(raw, cx);
+        image = paths.has(raw) ? await imageFor(paths.get(raw), on, stamped.get(paths.get(raw))) : await imageUrl(raw);
         resolved.set(raw, image);
       }
       s.image = image;

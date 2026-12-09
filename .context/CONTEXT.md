@@ -94,9 +94,11 @@ Solid arrows are imports. Dotted arrows are the wake path below.
   [saved-file.md](state-machines/saved-file.md).
 - **The wake path.** A folder watch (`watchChildren` in `paths.js`) and a buffer change
   (`SavedFile` telling its views) run in tasks no view owns, so closing one view never stops
-  another's. So do file copies (`unowned` in `paths.js`): Download, Open and the image cache's
-  fills, which the cache also shares by path while they run. A task Herdr cancels leaves its
-  promise pending for ever, so a copy a closed view owned would strand whoever shared it. They never redraw a view directly: they `post` work to that view's `Inbox`
+  another's. So do Download and Open (`unowned` in `paths.js`), which the person asked for and
+  which should finish after the view goes; an automatic image preview's fetch stays in its
+  view's task and stops with it. The image cache shares only an Open's copy by path while it
+  runs: a task Herdr cancels leaves its promise pending for ever, so waiting on a view's copy
+  would hang once that view closed. They never redraw a view directly: they `post` work to that view's `Inbox`
   (`ui.js`), which rings it, and the view runs the work from its own next render. A hidden
   view doesn't render, so it catches up when shown and costs nothing until then. New
   cross-view work goes through an `Inbox`; a retained `cx` from another view redraws the
