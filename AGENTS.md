@@ -1,8 +1,8 @@
 # herdr-file-viewer
 
 Mods that read and edit files inside Herdr. `viewer/` is the core mod and works alone;
-`viewer-addons/` clones Herdr's Files panel, sheet tab bar, `+` menu and `dock-main` layout
-to add to it. Each piece's `RECIPE.md` says how it is built.
+`viewer-addons/` clones Herdr's Files panel, sheet tab bar, `+` menu, pane header, Cmd-P picker
+and `dock-main` layout to add to it. Each piece's `RECIPE.md` says how it is built.
 
 ## Who It's For
 
@@ -71,7 +71,7 @@ in a window the user is typing into or on a machine their agents are working on:
 - **Herdr specifics.** The mod API is `gpui-kit.d.ts` and `herdr.d.ts`, which Herdr writes on
   every start (in `~/.config/herdr-app/` and the mod folders) and git ignores here: read them
   there, they are the truth for the installed version. The addons and `dock-main` are clones of
-  Herdr 0.1.20's shipped panels because Herdr replaces shipped mods at startup and a mod can't
+  Herdr's shipped panels (0.1.20; `viewer-picker` 0.1.21) because Herdr replaces shipped mods at startup and a mod can't
   change another mod's code; after a Herdr upgrade, re-clone them (`viewer-addons/RECIPE.md`).
 
 Where each piece runs and what it keeps on disk: [.context/CONTEXT.md](.context/CONTEXT.md).
@@ -86,7 +86,7 @@ type files Herdr generates. Herdr hot-reloads a mod the moment its files change,
 reloads every open viewer.
 
 ```sh
-mods="viewer/mods/viewer viewer-addons/mods/viewer-files viewer-addons/mods/viewer-tabs viewer-addons/mods/viewer-new-menu viewer-addons/mods/viewer-pane"
+mods="viewer/mods/viewer viewer-addons/mods/viewer-files viewer-addons/mods/viewer-tabs viewer-addons/mods/viewer-new-menu viewer-addons/mods/viewer-pane viewer-addons/mods/viewer-picker"
 for m in $mods; do
   rsync -a --delete --exclude gpui-kit.d.ts --exclude herdr.d.ts --exclude __pycache__ "$m/" "$HOME/.config/herdr-app/mods/${m##*/}/"
 done

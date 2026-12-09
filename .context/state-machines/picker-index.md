@@ -1,10 +1,10 @@
 # State machine: the picker's project index
 
-The list of doc paths Cmd-Shift-I searches, on the machine of the focused terminal (or the active
-space). It has two halves: what one open picker holds (`Picker.index`,
-`viewer/mods/viewer/picker.js:460`) and the index file on that machine
+The list of doc paths the doc picker searches (Cmd-Shift-I, or Cmd-P's docs row and hand-offs with the addons), on the machine of the focused terminal (or the active
+space). It has two halves: what one open picker holds (`Picker.index`
+in `viewer/mods/viewer/picker.js`) and the index file on that machine
 (`~/.cache/herdr-viewer/picker/index-v1-<key>`, written by `build` in `picker.py`,
-`picker.js:194`). The key hashes the focused folder, the roots and the skip list, so a change
+`pickerExec` in `picker.js`). The key hashes the focused folder, the roots and the skip list, so a change
 to any of them is a different file.
 
 ## In one open picker
@@ -20,8 +20,8 @@ stateDiagram-v2
   none --> [*]: picker closes
 ```
 
-- **Only a search builds.** Enter on a terminal entry, an empty query and a typed path (`~/…`,
-  `/…`) never start a build (`buildIndex`, `:506`). Keystrokes during `building` show
+- **Only a search builds.** Enter on a terminal entry, an empty query, a typed path (`~/…`,
+  `/…`, `./…`, `../…`), a URL and a URL still being typed (`http://`, `localhost:`) never start a build (`buildIndex`). Keystrokes during `building` show
   "Indexing projects…" and wait for this one build.
 - **`ready` may be partial**: a root couldn't be read, or the index hit 100,000 paths or 64 MiB.
   The picker then says "Project search is partial".
@@ -48,4 +48,4 @@ stateDiagram-v2
   publishes with `os.replace` from an `index-tmp-` file; a staging file left by a kill matches
   the same sweep.
 - **A whole home or `/` is never walked**, checked after a root resolves to its git repo.
-- Change these diagrams with `buildIndex`, `refresh` (`:532`) or `build` in `picker.py`.
+- Change these diagrams with `buildIndex`, `refresh` or `build` in `picker.py`.
