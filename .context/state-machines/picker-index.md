@@ -40,9 +40,9 @@ stateDiagram-v2
   deleted --> [*]
 ```
 
-- **A fresh file is reused** by a build with the same key instead of walking again (`:225`).
+- **A fresh file is reused** by a build with the same key instead of walking again (`build` in `picker.py`).
 - **The sweep needs no timer.** Each build first deletes files under the cache whose access and
-  modification times are both over 10 minutes old (`:206`); an unused file waits for the next
+  modification times are both over 10 minutes old (`build`); an unused file waits for the next
   build on that machine.
 - **A killed build leaves nothing new.** The walk spools into an anonymous temporary file and
   publishes with `os.replace` from an `index-tmp-` file; a staging file left by a kill matches

@@ -41,8 +41,8 @@ export function openDoc(path, on, place = "split", dir = false, { line, pane } =
 }
 
 /** What this mod runs, live: { kind, address, on, port (on that machine), local (a tunnel's port here) }.
- *  `terminals()` lists other machines' terminals too, and a tunnel listens only where its ssh
- *  runs: one on another machine (`homebox/t139`) would send the browser to a dead port here.
+ *  `terminals()` lists other machines' terminals too. A tunnel listens only where its ssh runs,
+ *  so only this computer's count: each Herdr window opens its own tunnel to a machine's server.
  *  Call it in render: `terminals()` re-renders the view when terminals change. */
 export function served() {
   return terminals().filter(t => t.state === "live" && (t.labels?.["viewer.kind"] === "server"

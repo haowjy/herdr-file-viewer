@@ -1,6 +1,6 @@
 # State machine: a saved file
 
-One `SavedFile` (`viewer/mods/viewer/edit-buffer.js:104`): the text of one (machine, path),
+One `SavedFile` (`viewer/mods/viewer/edit-buffer.js`): the text of one (machine, path),
 shared by every view showing it. It has no status field. The state is read from its fields:
 `#baseline` (undefined before a good read, null for a missing file, else the text on disk when
 last read or saved), `dirty`, `conflict`, `writing`, `readError` and `removed`. Views only draw
@@ -48,12 +48,12 @@ stateDiagram-v2
   draft had edits.
 - **`saving` overlaps typing.** `writing` counts saves in flight; text typed during a save stays
   dirty, and the save rewrites the draft against the new baseline.
-- **Rename keeps the state.** `SavedFile.rename` (`:282`) moves the buffer, its views and its
+- **Rename keeps the state.** `SavedFile.rename` moves the buffer, its views and its
   draft to the new path; a buffer already open on the destination joins it instead of
   becoming a second copy.
 - **The buffer leaves the shared map** when its last view has released it and its queue is
   idle; the draft stays on disk.
 - The navigation guard (Save / Discard / Stay) is a prompt in `Viewer.guardNav`, not a state
   here: it reads `dirty` and `writing`.
-- Change this diagram with `load` (`:371`), `flush` (`:442`), `discard` (`:420`), `edited`
-  (`:223`), `release` (`:249`), `trash` (`:260`) or `rename` (`:282`).
+- Change this diagram with `load`, `flush`, `discard`, `edited`,
+  `release`, `trash` or `rename`.
