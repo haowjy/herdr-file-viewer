@@ -1,4 +1,4 @@
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { checking, closeOverlay, focused, layout, notify, run, shared, setShared, spaces, theme, settings } from "herdr";
 import { basename, join, layoutNode, watchChildren } from "./paths.js";
@@ -306,9 +306,10 @@ class NotesList {
       .child(Input.new(this.renameInput).flex_1().min_w(0).h_full().text_size(12)), this.renameInput);
   }
 
-  listHeader(t, state, { height, px, textSize, bordered = false, trailing }) {
+  listHeader(t, state, { height, px, textSize, bordered = false, trailing, onToggle = null }) {
     const header = h_flex().h(height).flex_none().px(px).gap(4).items_center().text_size(textSize)
       .when(bordered, el => el.border_b(1).border_color(t.border))
+      .when(Boolean(onToggle), el => el.id("notes-header").cursor_pointer().hover(s => s.bg(t.hover)).on_click(() => onToggle()))
       .child(div().font_medium().child("Notes"))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(state?.space ? state.space.name + (state.on ? ` · ${state.on}` : "") : ""));
     if (state?.dir && state.on) header
@@ -392,10 +393,9 @@ export default class Notes extends NotesList {
     }
   }
 
-  collapseButton(t) {
-    return button("notes-collapse", {
-      icon: this.collapsed ? "chevron-right" : "chevron-down", tip: this.collapsed ? "Expand Notes" : "Collapse Notes",
-    }, () => this.toggleCollapse(), t);
+  collapseChevron(t) {
+    return div().size(26).flex_none().flex().items_center().justify_center().text_color(t.muted)
+      .child(svg(`mods/viewer/icons/${this.collapsed ? "chevron-right" : "chevron-down"}.svg`).size(15));
   }
 
   syncCollapse(cx) {
@@ -422,17 +422,21 @@ export default class Notes extends NotesList {
     this.syncCollapse(cx);
     const t = theme(), root = v_flex().relative().size_full().min_h(0);
     if (this.collapsed) {
-      return root.child(h_flex().h(HEADER).w_full().px(8).gap(4).items_center().text_size(12).bg(t.chrome).text_color(t.foreground)
+      return root.child(h_flex().id("notes-header").h(HEADER).w_full().px(8).gap(4).items_center().text_size(12).bg(t.chrome).text_color(t.foreground)
+        .cursor_pointer().hover(s => s.bg(t.hover)).on_click(() => this.toggleCollapse())
         .child(div().flex_1().font_medium().child("Notes"))
         .child(button("notes-path", { icon: "copy", tip: "Copy Notes folder path" }, cx => this.copyDir(cx), t))
         .child(popoutButton("notes-popout", "Pop out Notes", () => openNotesPopout(), t))
-        .child(this.collapseButton(t)));
+        .child(this.collapseChevron(t)));
     }
     this.syncSpace(cx);
     const state = this.state;
     const trailing = [popoutButton("notes-popout", "Pop out Notes", () => openNotesPopout(), t)];
-    if (this.collapsible) trailing.push(this.collapseButton(t));
-    const header = this.listHeader(t, state, { height: HEADER, px: 8, textSize: 12, trailing });
+    if (this.collapsible) trailing.push(this.collapseChevron(t));
+    const header = this.listHeader(t, state, {
+      height: HEADER, px: 8, textSize: 12, trailing,
+      onToggle: this.collapsible ? () => this.toggleCollapse() : null,
+    });
     return root
       .on_size_change(({ height }, cx) => {
         const px = height / settings().zoom;
