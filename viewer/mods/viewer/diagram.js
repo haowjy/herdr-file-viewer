@@ -73,7 +73,7 @@ export default class Diagram {
           this.x = e.position.x - this.drag.x; this.y = e.position.y - this.drag.y; cx.notify();
         })
         .on_scroll_wheel((e, cx) => {
-          if (e.modifiers.platform || e.modifiers.control) return this.zoom(Math.exp(-e.delta.y / 300), e.local_position, cx);
+          if (e.modifiers.platform || e.modifiers.control) return this.zoom(Math.exp(e.delta.y / 300), e.local_position, cx); // wheel up zooms in
           if (this.scale === null) this.scale = scale;
           this.x += e.delta.x; this.y += e.delta.y; cx.notify();
         })
