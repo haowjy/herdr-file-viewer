@@ -1,7 +1,7 @@
 # The page server pages.js starts on another machine:
 # python3 -u server.py <allowed-folders file> <idle seconds> <first allowed folder>.
 # Read pages.js for what it serves and why.
-import http.server, os, sys
+import fcntl, http.server, os, sys
 ROOTS = os.path.expanduser(sys.argv[1])
 IDLE = float(sys.argv[2])
 os.makedirs(os.path.dirname(ROOTS), exist_ok=True)
@@ -39,6 +39,11 @@ class Server(http.server.ThreadingHTTPServer):
     idle = False
     def handle_timeout(self): self.idle = True
 server = Server(("127.0.0.1", 0), lambda *a, **k: Pages(*a, directory="/", **k))
+# Hold an exclusive lock on server.lock with our port so tunnels can block on LOCK_SH
+# and exit when this process exits, without polling or connecting to the server socket.
+lock = open(os.path.join(os.path.dirname(ROOTS), "server.lock"), "a+")
+fcntl.flock(lock, fcntl.LOCK_EX)
+lock.seek(0); lock.truncate(0); lock.write(f"{server.server_address[1]}\n"); lock.flush()
 print("port", server.server_address[1], flush=True)
 while not server.idle:
     server.handle_request()

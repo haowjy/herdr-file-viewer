@@ -20,6 +20,7 @@ import { cacheNaming } from "./image.js";
 import { HERE, python, pythonSource } from "./python.js";
 
 const ROOTS = ".cache/herdr-viewer/roots"; // under that machine's home: the folders the server may hand out
+const SERVER_LOCK = ".cache/herdr-viewer/server.lock"; // held LOCK_EX by server.py with its port; tunnels block on LOCK_SH
 const IDLE = 3600; // seconds without traffic before a page server or tunnel stops itself
 
 /** globalThis mailbox from viewer-files to the panel Viewer (`files-doc`): open inside the panel. */
@@ -92,6 +93,23 @@ const pickPort = async want => {
   return Number(r.stdout.trim());
 };
 const READY = "viewer-tunnel-ready";
+const KEEP_OPEN = `echo ${READY}; exec cat >/dev/null`;
+// A page server's tunnel exits when server.py releases its lock (idle timeout or Stop),
+// without polling or connecting to the server's port (a connect would reset server.py's idle
+// timer). The main thread reads stdin so ssh closing the channel ends this process too.
+const FOLLOW_SERVER = [
+  "import fcntl, os, sys, threading",
+  "def w():",
+  " try: f = open(os.path.expanduser(sys.argv[1]))",
+  " except FileNotFoundError: return",
+  " if f.read().strip() == sys.argv[2]: fcntl.flock(f, fcntl.LOCK_SH)",
+  " os._exit(0)",
+  "threading.Thread(target=w, daemon=True).start()",
+  "try:",
+  " while os.read(0, 4096): pass",
+  "finally: os._exit(0)",
+].join("\n");
+const followServer = port => `echo ${READY}; exec python3 -c '${FOLLOW_SERVER}' '~/${SERVER_LOCK}' ${port}`;
 const output = async address => (await hc(["read", address]).catch(() => ({ stdout: "" }))).stdout;
 // The terminal's output once it holds `text`, or "" after 8 s. Read first: the line may be
 // out already, and hc wait sees only output printed after it starts.
@@ -114,7 +132,7 @@ function tunnelName(on, host, port) {
  *  `host` is the one the link named (`localhost` or `127.0.0.1`): the remote sshd resolves
  *  `localhost` and tries ::1 first, so a dev server on [::1] only is reached, while a link to
  *  127.0.0.1 (and the page server, which binds it) never lands on another process holding ::1. */
-async function tunnel(on, port, host) {
+async function tunnel(on, port, host, remote = KEEP_OPEN) {
   const up = served().find(t => t.kind === "tunnel" && t.on === on && t.port === port && t.host === host);
   if (up?.ready) return up.local;
   let addr, local;
@@ -124,15 +142,16 @@ async function tunnel(on, port, host) {
     const picked = await pickPort(port);
     const s = await start(["--label", "viewer.kind=tunnel", "--label", `viewer.machine=${on}`,
       "--label", `viewer.port=${port}`, "--label", `viewer.local=${picked}`, "--label", `viewer.host=${host}`,
-      // ChannelTimeout global closes every channel after IDLE seconds without traffic on any; the
-      // remote `cat` is the session whose close ends ssh (with -N it would stay up with no channels).
-      // global needs OpenSSH 9.7; 9.6 reads it as a channel type no channel has, and an older ssh
-      // skips the option (IgnoreUnknown): either way the tunnel runs until stopped.
+      // ChannelTimeout global closes every channel after IDLE seconds without traffic on any;
+      // ending the remote command closes the session and ends ssh (with -N it would stay up
+      // with no channels). global needs OpenSSH 9.7 (9.6 accepts it and does nothing; older
+      // ssh skips it via IgnoreUnknown): URL tunnels use `cat` and rely on it, while page
+      // server tunnels pass `followServer(port)` so they end when server.py stops on any ssh.
       // ssh listens on the local port before it opens the session, so the remote command's
       // READY line means the tunnel answers; ExitOnForwardFailure ends ssh when it can't listen.
       "--", "ssh", "-o", "IgnoreUnknown=ChannelTimeout", "-o", `ChannelTimeout=global=${IDLE}`,
       "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `127.0.0.1:${picked}:${host}:${port}`, ...destination,
-      `echo ${READY}; exec cat >/dev/null`], { name: tunnelName(on, host, port), kind: "tunnel" });
+      remote], { name: tunnelName(on, host, port), kind: "tunnel" });
     addr = s.address;
     local = s.joined ? Number(s.labels["viewer.local"]) : picked;
     if (s.joined && s.labels["viewer.ready"]) return local;
@@ -169,7 +188,7 @@ async function serve(on, root) {
     if (started) notify({ title: `Starting a page server on ${on}`, body: "The page opens in your browser when it's ready.", timeout: 4000 });
     port = await portOf(address);
   }
-  return { port: await tunnel(on, port, "127.0.0.1"), started };
+  return { port: await tunnel(on, port, "127.0.0.1", followServer(port)), started };
 }
 
 // Files, pages and URLs all go to the system opener, which needs no view: a link handler has none.
@@ -240,7 +259,7 @@ export async function openPage(file, on) {
     // so a refused page starts nothing, and start the server with it (starting empties the list).
     const s = serverOn(on);
     let port;
-    if (s?.port) { await allow(file, on, true); port = await tunnel(on, s.port, "127.0.0.1"); }
+    if (s?.port) { await allow(file, on, true); port = await tunnel(on, s.port, "127.0.0.1", followServer(s.port)); }
     else {
       const served = await serve(on, await allow(file, on, false));
       if (!served.started) await allow(file, on, true);
