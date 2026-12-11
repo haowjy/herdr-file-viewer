@@ -333,7 +333,7 @@ export default class Picker {
         return;
       }
     }
-    cx.spawn(async cx => { await openAny(item.target, this.on, cx, place); this.close(); });
+    cx.spawn(async cx => { await openAny(item.target, this.on, place); this.close(); });
   }
 
   row(item, i, t) {

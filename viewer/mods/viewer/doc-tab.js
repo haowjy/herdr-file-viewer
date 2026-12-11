@@ -2,7 +2,7 @@ import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { run, panes, spaces, props, shared, setShared, focused, settings } from "herdr";
 import { basename, dirname, homeOf, join } from "./paths.js";
-import { openDoc, serverOn } from "./pages.js";
+import { openDoc } from "./pages.js";
 import { button, copyPath, crumbs } from "./ui.js";
 import { Folder } from "./folder.js";
 import { serveRow } from "./serving.js";
@@ -209,9 +209,8 @@ export default class DocTab {
   showSide() { return (this.sidebar ?? (this.width > 0 && this.sideWidth <= this.width * SIDE.share)); }
 
   side(t) {
-    // A remote folder with pages, or a machine already serving: the Serve/Stop row.
-    const serving = Boolean(this.folder.on) && (Boolean(serverOn(this.folder.on)) || this.folder.hasPages);
-    return this.folder.render(t, { width: this.sideWidth, height: this.height, file: this.doc.file, extra: serving ? serveRow(this.folder.on, t) : null });
+    // A remote machine serving pages: its row, with Stop.
+    return this.folder.render(t, { width: this.sideWidth, height: this.height, file: this.doc.file, extra: this.folder.on ? serveRow(this.folder.on, t) : null });
   }
 
   render(cx) {

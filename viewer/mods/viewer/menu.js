@@ -53,7 +53,7 @@ export default class Menu {
           const pic = await imageUrl(path);
           await copyImage(`${appHome()}/${pic.path}`, null);
         } },
-        { icon: "globe", label: "Open in browser", run: cx => openUrl(path, on, cx) }]
+        { icon: "globe", label: "Open in browser", run: () => openUrl(path, on) }]
       : [copy,
         { icon: "copy", label: "Copy image", run: () => copyImage(path, on) },
         { icon: "image", label: "Open in new tab", run: () => openDoc(path, on, "tab") }];
@@ -62,7 +62,7 @@ export default class Menu {
       { icon: "folder", label: "Open in new tab", run: () => openDoc(path, on, "tab", true) }];
     const save = { icon: "download", label: "Download", run: () => download(path, on) };
     if (PAGE.test(path)) return [copy,
-      { icon: "globe", label: "Open in browser", run: cx => openAny(path, on, cx) },
+      { icon: "globe", label: "Open in browser", run: () => openAny(path, on) },
       { icon: "file-text", label: "Show source", run: () => openDoc(path, on) }, save];
     return [copy,
       { icon: "split-right", label: "Open in this tab", run: () => openDoc(path, on, "split") },

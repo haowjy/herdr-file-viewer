@@ -1,10 +1,11 @@
-# The page server pages.js starts on another machine: python3 -u server.py <allowed-folders file> <idle seconds>.
+# The page server pages.js starts on another machine:
+# python3 -u server.py <allowed-folders file> <idle seconds> <first allowed folder>.
 # Read pages.js for what it serves and why.
 import http.server, os, sys
 ROOTS = os.path.expanduser(sys.argv[1])
 IDLE = float(sys.argv[2])
 os.makedirs(os.path.dirname(ROOTS), exist_ok=True)
-open(ROOTS, "w").close()  # a new server starts with no folders allowed
+with open(ROOTS, "w") as f: f.write(sys.argv[3] + "\n")  # a new server allows only the page that started it
 WEB = {".html",".htm",".css",".js",".mjs",".map",".json",".svg",".png",".jpg",".jpeg",".gif",".webp",".avif",".ico",
        ".woff",".woff2",".ttf",".otf",".mp4",".webm",".mp3",".wav",".wasm",".txt",".csv"}
 NEVER = {"/", os.path.realpath(os.path.expanduser("~"))}  # a whole home or disk: never a root
@@ -24,7 +25,10 @@ class Pages(http.server.SimpleHTTPRequestHandler):
         if not allowed(path):
             self.send_error(403, "Not under a folder you opened a page from"); return None
         if os.path.isdir(path):
-            if not os.path.isfile(os.path.join(path, "index.html")):
+            # The handler opens index.html itself: check that file, not only its folder, or a
+            # linked index would hand out a file outside the allowed folders.
+            index = os.path.join(path, "index.html")
+            if not os.path.isfile(index) or not allowed(index):
                 self.send_error(403, "No folder listings"); return None
         elif os.path.splitext(path)[1].lower() not in WEB:
             self.send_error(403, "Only web files are served"); return None
