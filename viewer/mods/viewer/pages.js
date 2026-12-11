@@ -2,7 +2,8 @@
 // or into the Downloads folder.
 //
 // Remote pages: one page server per machine, started when the person asks and stopped by
-// them or after an hour without requests; each tunnel stops after an hour without traffic.
+// them or after an hour without requests; its tunnel ends when the server stops, while a
+// localhost URL tunnel relies on ssh's idle timeout (OpenSSH 9.7+).
 // Every page it serves shares one origin, so any page can fetch whatever the server hands out;
 // it hands out only what's under the folders the person opened a page from (the page's git
 // repo, else its folder), as VS Code limits webviews to their localResourceRoots.
@@ -94,29 +95,39 @@ const pickPort = async want => {
 };
 const READY = "viewer-tunnel-ready";
 const KEEP_OPEN = `echo ${READY}; exec cat >/dev/null`;
-// A page server's tunnel exits when server.py releases its lock (idle timeout or Stop),
-// without polling or connecting to the server's port (a connect would reset server.py's idle
-// timer). The main thread reads stdin so ssh closing the channel ends this process too.
+// A page server's tunnel prints READY itself only after opening server.lock and confirming
+// the port (a missing lock file, from an older server.py, still counts as ready and falls
+// back to stdin EOF). Then a daemon thread blocks on LOCK_SH so the tunnel exits when
+// server.py releases its POSIX lock (idle timeout or Stop), without polling or connecting to
+// the server's port (a connect would reset server.py's idle timer). The main thread reads
+// stdin so ssh closing the channel ends this process too.
 const FOLLOW_SERVER = [
   "import fcntl, os, sys, threading",
-  "def w():",
-  " try: f = open(os.path.expanduser(sys.argv[1]))",
-  " except FileNotFoundError: return",
-  " if f.read().strip() == sys.argv[2]: fcntl.flock(f, fcntl.LOCK_SH)",
-  " os._exit(0)",
-  "threading.Thread(target=w, daemon=True).start()",
+  "f = None",
+  "try: f = open(os.path.expanduser(sys.argv[1]))",
+  "except FileNotFoundError: pass",
+  "if f is not None and f.read().strip() != sys.argv[2]: sys.exit(\"page server port mismatch\")",
+  "print(sys.argv[3], flush=True)",
+  "if f is not None:",
+  " def w(): fcntl.lockf(f, fcntl.LOCK_SH); os._exit(0)",
+  " threading.Thread(target=w, daemon=True).start()",
   "try:",
   " while os.read(0, 4096): pass",
   "finally: os._exit(0)",
 ].join("\n");
-const followServer = port => `echo ${READY}; exec python3 -c '${FOLLOW_SERVER}' '~/${SERVER_LOCK}' ${port}`;
+const followServer = port => `exec python3 -c '${FOLLOW_SERVER}' '~/${SERVER_LOCK}' ${port} ${READY}`;
 const output = async address => (await hc(["read", address]).catch(() => ({ stdout: "" }))).stdout;
-// The terminal's output once it holds `text`, or "" after 8 s. Read first: the line may be
-// out already, and hc wait sees only output printed after it starts.
+// The terminal's output once it holds `text`, or "" after 8 s. Start hc wait before reading:
+// hc wait sees only output printed after it starts, so reading first can miss a line printed
+// between read and wait and stall for the full timeout.
 async function lineFrom(address, text) {
-  const now = await output(address);
-  if (now.includes(text)) return now;
-  await hc(["wait", address, "--output", text, "--timeout", "8", "--json"]).catch(() => null);
+  const waited = hc(["wait", address, "--output", text, "--timeout", "8", "--json"]).catch(() => null);
+  const now = await Promise.race([
+    output(address).then(s => (s.includes(text) ? s : null)),
+    waited.then(() => null),
+  ]);
+  if (now) return now;
+  await waited;
   const later = await output(address);
   return later.includes(text) ? later : "";
 }
@@ -169,8 +180,11 @@ async function tunnel(on, port, host, remote = KEEP_OPEN) {
 async function portOf(address) {
   const port = Number(/port (\d+)/.exec(await lineFrom(address, "port "))?.[1]);
   if (port) { await hc(["label", address, `viewer.port=${port}`]); return port; }
+  const out = (await output(address)).trim();
   await hc(["kill", address]).catch(() => {});
-  throw new Error("The page server didn't start (python3 3.7+ needed)");
+  throw new Error(out
+    ? `The page server didn't start: ${out}`
+    : "The page server didn't start (needs python3 3.7+ and no other page server for that home)");
 }
 
 /** That machine's page server, started with `root` as its first allowed folder or joined (a
