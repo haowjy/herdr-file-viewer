@@ -65,10 +65,15 @@ export async function stop(item) {
   }
 }
 
-async function start(args) {
+// `taken` finds the live terminal already holding this start's --name: hc keeps names unique
+// among live terminals, so a refused start whose name is held means another open got there
+// first (two Ctrl-clicks, say), and this one joins it. Returns { address, joined }.
+async function start(args, taken = () => null) {
   const r = await hc(["run", "--json", "--bg", "--no-parent", "--rm", ...args]);
-  if (r.code !== 0) throw new Error((r.stdout + r.stderr).trim() || "hc run failed");
-  return JSON.parse(r.stdout).address;
+  if (r.code === 0) return { address: JSON.parse(r.stdout).address, joined: null };
+  const held = taken();
+  if (held) return { address: held.address, joined: held };
+  throw new Error((r.stdout + r.stderr).trim() || "hc run failed");
 }
 // The local port for a tunnel: see port.py.
 const pickPort = async want => {
@@ -84,11 +89,12 @@ const READY = "viewer-tunnel-ready";
  *  `localhost` and tries ::1 first, so a dev server on [::1] only is reached, while a link to
  *  127.0.0.1 (and the page server, which binds it) never lands on another process holding ::1. */
 async function tunnel(on, port, host) {
-  const up = served().find(t => t.kind === "tunnel" && t.on === on && t.port === port && t.host === host);
+  const find = () => served().find(t => t.kind === "tunnel" && t.on === on && t.port === port && t.host === host);
+  const up = find();
   if (up) return up.local;
   const destination = await sshDestination(on);
-  const local = await pickPort(port);
-  const addr = await start(["--name", `viewer-tun-${slug(on)}-${port}`.slice(0, 32), "--label", "viewer.kind=tunnel", "--label", `viewer.machine=${on}`,
+  let local = await pickPort(port);
+  const { address: addr, joined } = await start(["--name", `viewer-tun-${slug(on)}-${port}`.slice(0, 32), "--label", "viewer.kind=tunnel", "--label", `viewer.machine=${on}`,
     "--label", `viewer.port=${port}`, "--label", `viewer.local=${local}`, "--label", `viewer.host=${host}`,
     // ChannelTimeout global closes every channel after IDLE seconds without traffic on any; the
     // remote `cat` is the session whose close ends ssh (with -N it would stay up with no channels).
@@ -98,7 +104,8 @@ async function tunnel(on, port, host) {
     // READY line means the tunnel answers; ExitOnForwardFailure ends ssh when it can't listen.
     "--", "ssh", "-o", "IgnoreUnknown=ChannelTimeout", "-o", `ChannelTimeout=global=${IDLE}`,
     "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `127.0.0.1:${local}:${host}:${port}`, ...destination,
-    `echo ${READY}; exec cat >/dev/null`]);
+    `echo ${READY}; exec cat >/dev/null`], find);
+  if (joined) local = joined.local;
   // hc wait sees only output printed after it starts. ssh's handshake outlasts the wait's start,
   // but if the line came first the wait times out, and the read below still finds it.
   const waited = await hc(["wait", addr, "--output", READY, "--timeout", "8", "--json"]).catch(() => null);
@@ -130,9 +137,11 @@ async function serve(on) {
   const s = serverOn(on);
   let port = s?.port ?? (s && await portOf(s.address, true));
   if (!port) {
+    notify({ title: `Starting a page server on ${on}`, body: "The page opens in your browser when it's ready.", timeout: 4000 });
     const script = (await pythonSource("server.py")).text;
-    port = await portOf(await start(["--on", on, "--name", "viewer-pages", "--label", "viewer.kind=server",
-      "--label", `viewer.machine=${on}`, "--", "python3", "-u", "-c", script, `~/${ROOTS}`, String(IDLE)]), false);
+    const { address, joined } = await start(["--on", on, "--name", "viewer-pages", "--label", "viewer.kind=server",
+      "--label", `viewer.machine=${on}`, "--", "python3", "-u", "-c", script, `~/${ROOTS}`, String(IDLE)], () => serverOn(on));
+    port = await portOf(address, Boolean(joined));
   }
   return tunnel(on, port, "127.0.0.1");
 }
@@ -156,7 +165,7 @@ async function openInSystem(target) {
 /** An http(s) or mailto: URL; a localhost one on another machine goes through a tunnel. */
 export async function openUrl(url, on) {
   try {
-    const m = on && /^(https?:\/\/)(localhost|127\.0\.0\.1|0\.0\.0\.0)(?::(\d+))?/i.exec(url);
+    const m = on && /^(https?:\/\/)(localhost|127\.0\.0\.1|0\.0\.0\.0)(?::(\d+))?(?=[/?#]|$)/i.exec(url);
     const host = m?.[2] === "127.0.0.1" ? "127.0.0.1" : "localhost";
     if (m) url = url.replace(m[0], `${m[1]}localhost:${await tunnel(on, Number(m[3] || 80), host)}`);
     await openInSystem(url);

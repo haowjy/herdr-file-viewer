@@ -15,6 +15,8 @@ stateDiagram-v2
   [*] --> starting: a remote page opened (openPage → serve)
   starting --> serving: server printed its port, labelled viewer.port
   starting --> stopped: no port within 8 s (killed)
+  starting --> stopped: Stop (a start cut off before its label)
+  starting --> stopped: an hour without a connection
   serving --> stopped: Stop (hc kill)
   serving --> stopped: an hour without a connection
   stopped --> [*]
@@ -24,9 +26,17 @@ stateDiagram-v2
   is the person's request, so nothing asks first. Nothing else starts one; the row in a remote
   doc tab's folder list (`serving.js`) only shows it and offers Stop.
 - **`starting` is a live terminal without `viewer.port`.** `serverOn(on).port` is null then,
-  and every view shows "Starting…". A second open joins the starting server instead of
-  launching another (`serve`). Its port line was usually printed already, so the
+  and every view shows "Starting…" with Stop. A second open joins the starting server instead
+  of launching another (`serve`). Its port line was usually printed already, so the
   join reads it first (`portOf`) and waits only when it isn't there yet.
+- **The terminal name is the lock.** `hc` keeps names unique among live terminals, and every
+  server is named `viewer-pages`, so two opens racing past `serverOn` can't start two: the
+  second `hc run` is refused and `start` joins the terminal holding the name. Tunnels
+  (`viewer-tun-<machine>-<port>`) join the same way.
+- **The label is the opener's job.** `portOf` adds `viewer.port` as a host call of whatever
+  view opened the page; if that view closes first (Esc in the picker, a dismissed menu), the
+  server runs unlabelled and shows "Starting…" until the next open joins and labels it, Stop,
+  or its idle hour.
 - **The idle stop needs no timer.** `server.py` waits for a connection in one `select` with a
   3600 s timeout; when it expires the loop ends, the process exits, and `--rm` removes the
   terminal. This happens whether or not Herdr is running.

@@ -206,7 +206,7 @@ for its stdin, and the page server is a terminal started with `hc run`.
 | Download, Open in default app (`fetch.py`, a terminal labelled `viewer.kind=download` / `open`) | Mac; its stat (`hc exec`) and `cat` on the file's machine | one click, until the copy ends: no time limit, and closing the view doesn't stop it |
 | Picker `build` / `search` / `browse` (`picker.py`) | the focused terminal's machine, Mac or `on` | one call; Herdr may kill a build when the picker closes |
 | `paste.py` reading the clipboard | Mac | one paste |
-| `mmdc`, `curl` (image URLs), `open` / `xdg-open` (local files, external files, `mailto:`) | Mac | one call; http(s) URLs open through `cx.open_url`, mermaid.ink through `fetch` |
+| `mmdc`, `curl` (image URLs), `open` / `xdg-open` (local files, external files, pages, http(s) and `mailto:` URLs) | Mac | one call; mermaid.ink through `fetch` |
 | Page server (`server.py`, terminal `viewer-pages`) | `on` the page's machine | until stopped, or an hour without a connection |
 | Tunnel (`ssh -L`, terminal `viewer-tun-…`) | Mac, `cat` session on the machine | until stopped, or an hour without traffic (OpenSSH 9.7+) |
 
