@@ -27,11 +27,12 @@ export const OPEN_PANEL = "viewer.open-panel";
 
 // Allow a page's git repo (else its folder): the person is opening it. Never a whole home
 // folder or `/`: that would hand out every web-typed file there (a ~/Documents/tax.csv).
-const ALLOW = String.raw`d=$(dirname "$1"); r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || (cd "$d" && pwd -P)) || exit 1
+const ALLOW = String.raw`[ -f "$1" ] || { echo "No such file" >&2; exit 1; }; d=$(dirname "$1"); r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || (cd "$d" && pwd -P)) || exit 1
 case "$r" in "$HOME"|"$(cd "$HOME" && pwd -P)"|/) echo "Pages directly in $r aren't served: move it into a folder" >&2; exit 1;; esac
 printf '%s\n' "$r"; [ "$3" = add ] || exit 0
 f="$HOME/$2"; mkdir -p "$(dirname "$f")"; grep -qxF "$r" "$f" 2>/dev/null || printf '%s\n' "$r" >> "$f"`;
-// The folder a page is served from (`add`: also allowed now). Refuses before anything starts.
+// The folder a page is served from (`add`: also allowed now). Refuses a missing page or one
+// directly in a home or `/` before anything starts.
 async function allow(file, on, add) {
   const r = await exec("sh", ["-c", ALLOW, "doc", file, ROOTS, add ? "add" : "check"], { on });
   if (r.code !== 0) throw new Error(r.stderr.trim() || "couldn't allow its folder");
@@ -91,6 +92,16 @@ const pickPort = async want => {
   return Number(r.stdout.trim());
 };
 const READY = "viewer-tunnel-ready";
+const output = async address => (await hc(["read", address]).catch(() => ({ stdout: "" }))).stdout;
+// The terminal's output once it holds `text`, or "" after 8 s. Read first: the line may be
+// out already, and hc wait sees only output printed after it starts.
+async function lineFrom(address, text) {
+  const now = await output(address);
+  if (now.includes(text)) return now;
+  await hc(["wait", address, "--output", text, "--timeout", "8", "--json"]).catch(() => null);
+  const later = await output(address);
+  return later.includes(text) ? later : "";
+}
 // One name per (machine, far host, port), short enough for hc's 32 characters however long
 // the machine's name: the same key the lookup uses, so a name clash always means the same tunnel.
 function tunnelName(on, host, port) {
@@ -127,29 +138,17 @@ async function tunnel(on, port, host) {
     if (s.joined && s.labels["viewer.ready"]) return local;
   }
   // Every caller waits for the ready line, the one that started the tunnel or not: a live
-  // terminal isn't yet a listening one. hc wait sees only output printed after it starts; if
-  // the line came first the wait times out, and the read below still finds it. The first to
-  // see it labels the tunnel ready, so later opens skip the wait.
-  const waited = await hc(["wait", addr, "--output", READY, "--timeout", "8", "--json"]).catch(() => null);
-  const ready = (waited?.code === 0 && JSON.parse(waited.stdout).reason === "output")
-    || (await hc(["read", addr]).catch(() => ({ stdout: "" }))).stdout.includes(READY);
-  if (ready) { await hc(["label", addr, "viewer.ready=1"]).catch(() => {}); return local; }
-  const out = (await hc(["read", addr]).catch(() => ({ stdout: "" }))).stdout.trim();
+  // terminal isn't yet a listening one. The first to see it labels the tunnel ready, so later
+  // opens skip the wait.
+  if (await lineFrom(addr, READY)) { await hc(["label", addr, "viewer.ready=1"]).catch(() => {}); return local; }
+  const out = (await output(addr)).trim();
   await hc(["kill", addr]).catch(() => {});
   throw new Error(out ? `The tunnel to ${on} didn't open: ${out}` : `The tunnel to ${on} didn't open`);
 }
 
-// The port a server printed when it started, labelled so `terminals()` carries it. hc wait
-// sees only output printed after it starts and doesn't return the line, so a fresh server is
-// waited on, then read (a line printed before the wait is still found by the read after its
-// timeout); a server another call already started has usually printed it: read that first.
-async function portOf(address, joined) {
-  const read = async () => Number(/port (\d+)/.exec((await hc(["read", address]).catch(() => ({ stdout: "" }))).stdout)?.[1]);
-  let port = joined ? await read() : 0;
-  if (!port) {
-    await hc(["wait", address, "--output", "port ", "--timeout", "8", "--json"]).catch(() => null);
-    port = await read();
-  }
+// The port a server printed when it started, labelled so `terminals()` carries it.
+async function portOf(address) {
+  const port = Number(/port (\d+)/.exec(await lineFrom(address, "port "))?.[1]);
   if (port) { await hc(["label", address, `viewer.port=${port}`]); return port; }
   await hc(["kill", address]).catch(() => {});
   throw new Error("The page server didn't start (python3 3.7+ needed)");
@@ -160,14 +159,14 @@ async function portOf(address, joined) {
  *  Returns { port: here, started }. */
 async function serve(on, root) {
   const s = serverOn(on);
-  let port = s?.port ?? (s && await portOf(s.address, true)), started = false;
+  let port = s?.port ?? (s && await portOf(s.address)), started = false;
   if (!port) {
     notify({ title: `Starting a page server on ${on}`, body: "The page opens in your browser when it's ready.", timeout: 4000 });
     const script = (await pythonSource("server.py")).text;
     const { address, joined } = await start(["--label", "viewer.kind=server", "--label", `viewer.machine=${on}`,
       "--", "python3", "-u", "-c", script, `~/${ROOTS}`, String(IDLE), root], { name: "viewer-pages", on, kind: "server" });
     started = !joined;
-    port = await portOf(address, joined);
+    port = await portOf(address);
   }
   return { port: await tunnel(on, port, "127.0.0.1"), started };
 }

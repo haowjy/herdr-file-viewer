@@ -42,8 +42,8 @@ stateDiagram-v2
   3600 s timeout; when it expires the loop ends, the process exits, and `--rm` removes the
   terminal. This happens whether or not Herdr is running.
 - **What it may serve resets on start.** `openPage` first resolves the page's repo (else its
-  folder) with `ALLOW` in check mode, so a page in a whole home or `/` is refused before
-  anything starts. A new server writes `~/.cache/herdr-viewer/roots` with only that folder;
+  folder) with `ALLOW` in check mode, so a missing page, or one in a whole home or `/`, is
+  refused before anything starts. A new server writes `~/.cache/herdr-viewer/roots` with only that folder;
   each page opened afterwards (or by an open that joined) appends its own through `ALLOW`.
   The server re-reads the file on every request, and checks the file it will hand out, a
   folder's `index.html` included, not only the path asked for.
@@ -66,11 +66,14 @@ stateDiagram-v2
   running on the Mac counts: `served()` skips tunnel terminals on other machines, which
   `terminals()` also lists, since their port isn't open here. Its local port is
   the remote port when that is free on the Mac, else any free one; after twenty taken ports
-  the pick fails with an error.
+  the pick fails with an error. The pick (`port.py`) and ssh's bind are separate steps, so
+  two different tunnels opened in the same instant can pick the same port: one fails with
+  "didn't open", and opening it again works. Left as is: a rare race, and closing it means
+  a retry or letting ssh choose, which loses the same-port URLs dev servers rely on.
 - **`opening` ends on ssh's own word.** ssh listens on the local port before it opens the
-  session, so the remote command's ready line means the tunnel answers. One `hc wait --output`
-  catches it; a line printed before the wait started is found by the `hc read` after the
-  wait's timeout. A fresh page server's `port N` line is caught the same way (`portOf`).
+  session, so the remote command's ready line means the tunnel answers. `lineFrom` reads the
+  output first, since the line may be out already and `hc wait --output` sees only later
+  output, then waits up to 8 s. A page server's `port N` line is caught the same way (`portOf`).
 - **The idle stop is ssh's.** `ChannelTimeout=global=3600` closes every channel after an hour
   without traffic, including the silent `cat` session, and ssh exits. Older ssh ignores the
   option (9.6 accepts it and does nothing), so there the tunnel stays `open` until stopped.
