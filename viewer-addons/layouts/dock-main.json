@@ -286,6 +286,7 @@
               "id": "dashboards",
               "type": "block",
               "min": 32,
+              "hidden": true,
               "content": {
                 "mod": "openui-dashboard",
                 "props": {
