@@ -12,7 +12,7 @@ view, and a restarted Herdr, sees the same thing.
 
 ```mermaid
 stateDiagram-v2
-  [*] --> starting: Serve, or Start it and open (serve)
+  [*] --> starting: a remote page opened (openPage → serve)
   starting --> serving: server printed its port, labelled viewer.port
   starting --> stopped: no port within 8 s (killed)
   serving --> stopped: Stop (hc kill)
@@ -20,11 +20,11 @@ stateDiagram-v2
   stopped --> [*]
 ```
 
-- **Only the person starts a server**, from the Serve row or the banner over a remote page
-  (`serving.js`). Opening a remote page while none runs shows the page as source with that
-  banner; it never starts one by itself.
+- **Opening a remote page starts its machine's server** (`openPage` calls `serve`): the open
+  is the person's request, so nothing asks first. Nothing else starts one; the row in a remote
+  doc tab's folder list (`serving.js`) only shows it and offers Stop.
 - **`starting` is a live terminal without `viewer.port`.** `serverOn(on).port` is null then,
-  and every view shows "Starting…". A second Serve joins the starting server instead of
+  and every view shows "Starting…". A second open joins the starting server instead of
   launching another (`serve`). Its port line was usually printed already, so the
   join reads it first (`portOf`) and waits only when it isn't there yet.
 - **The idle stop needs no timer.** `server.py` waits for a connection in one `select` with a

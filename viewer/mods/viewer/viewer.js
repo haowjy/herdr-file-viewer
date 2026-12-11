@@ -12,7 +12,6 @@ import { SavedFile } from "./edit-buffer.js";
 import { bindShortcuts, clipboardShortcuts, copySelection, editorShortcuts } from "./shortcuts.js";
 import { pasteImage } from "./clipboard.js";
 import { openPopout } from "./popout.js";
-import { pageBanner } from "./serving.js";
 
 const SECTIONS = "viewer.sections";
 const sectionKey = (file, on) => JSON.stringify([on, file]);
@@ -512,7 +511,7 @@ export default class Viewer {
   link(url, cx) {
     let target = url;
     try { target = decodeURIComponent(url); } catch { /* keep */ }
-    if (/^(https?|mailto):/i.test(target)) return cx.spawn(cx => openUrl(target, this.on, cx));
+    if (/^(https?|mailto):/i.test(target)) return cx.spawn(() => openUrl(target, this.on));
     target = target.replace(/^file:\/\//, "").split("#")[0];
     if (!target) return;
     const path = normalize(target.startsWith("/") ? target : `${dirname(this.file)}/${target}`);
@@ -617,12 +616,11 @@ export default class Viewer {
           .child(image(path).max_w_full().w(iw).h(ih).rounded(4)));
     }
     if (editor) {
-      const banner = PAGE.test(visit.file) && visit.on ? pageBanner(visit.on, visit.file, t) : null;
       const md = DOC.test(visit.file);
       const editorEl = div().id("viewer-editor").relative().flex_1().min_h(0).px(inset).pt(PART_PADDING)
         .child(Editor.new(editor).size_full());
       return wrap(clipboardShortcuts(
-        v_flex().size_full().min_h(0).when(Boolean(banner), el => el.child(banner)).child(editorEl),
+        v_flex().size_full().min_h(0).child(editorEl),
         {
           copy: cx => copySelection(editor, cx),
           paste: cx => {
@@ -683,7 +681,7 @@ export function noticeFocus() {
 
 // HTML may open outside Herdr; every other file shows in the viewer.
 export function openInViewer(path, on, cx, show) {
-  if (PAGE.test(path)) cx.spawn(async cx => { if (!await openPage(path, on, cx)) { show(cx); cx.notify(); } });
+  if (PAGE.test(path)) cx.spawn(() => openPage(path, on));
   else show(cx);
   cx.notify();
 }

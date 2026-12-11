@@ -23,7 +23,7 @@ each one is a contract both sides must change together:
 | `tab.new` / `pane.split` with `mod: "viewer"` | `viewer-new-menu` Doc… and the `viewer-pane` header button (`{dir, on, empty: true}`), `viewer-files` folder double-click (`{dir, on}`) → `DocTab` | the props drift from `DocTab.toTab()` in `doc-tab.js` |
 | `${appHome()}/mods/viewer/paste.py` | `viewer-files/clipboard.js` → the core's paste helper | `paste.py`'s arguments or output change, or `receive.py` leaves its folder |
 | `mods/viewer/icons/file-text.svg` | `viewer-new-menu`, `viewer-pane` | the icon is renamed |
-| `link_handlers: ["viewer"]` | the layout → `link.js` | a custom layout leaves it out: Cmd-click on terminal paths stops reaching the viewer |
+| `link_handlers: ["viewer"]` | the layout → `link.js` | a custom layout leaves it out: Cmd-click on terminal doc and HTML paths and localhost URLs stops reaching the viewer |
 
 ## The core mod
 
@@ -49,7 +49,7 @@ flowchart TD
   Image["image.js<br/>image cache"]
   Mermaid["mermaid.js<br/>mmdc or mermaid.ink"]
   Pages["pages.js<br/>open, page server, tunnels"]
-  Serving["serving.js<br/>Serve and Stop rows"]
+  Serving["serving.js<br/>server status and Stop rows"]
   Folder["Folder<br/>folder.js"]
   Paths["paths.js<br/>list, stamps, watchChildren"]
   Storage["notes-storage.js"]
