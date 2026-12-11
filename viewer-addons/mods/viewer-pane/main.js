@@ -1,6 +1,12 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, spaces } from "herdr";
+import { exists } from "fs/promises";
+import { panes, props, run, theme, home, spaces, appHome, layoutOptions } from "herdr";
+
+// openui-dashboard's agent page for a terminal, when that mod is installed and dock-main's
+// Dashboards option is on. Checked once per load: the button only shows on hover, which redraws.
+let dashboards = false;
+exists(`${appHome()}/mods/openui-dashboard/mod.json`).then(found => { dashboards = found; }, () => {});
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -43,6 +49,12 @@ export default class Pane extends View {
     const space = spaces().find(s => s.active);
     const on = pane.includes("/") ? pane.split("/")[0] : null;
     run("pane.split", { direction: "right", pane, mod: "viewer", props: { dir: p.cwd || space?.folder || null, on, empty: true } });
+  }
+
+  // The terminal's page id is its address without the "machine/" prefix.
+  pageBeside(pane, p) {
+    const page = p.terminal.includes("/") ? p.terminal.slice(p.terminal.indexOf("/") + 1) : p.terminal;
+    run("pane.split", { direction: "right", pane, mod: "openui-dashboard", props: { mode: "page", page, split: true } });
   }
 
   button(t, id, icon, command, args) {
@@ -95,6 +107,11 @@ export default class Pane extends View {
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .when(this.hovered, el => el
+        .when(Boolean(p.terminal) && dashboards && layoutOptions().dashboards === true, el => el
+          .child(div().id(`ph-i-${pane}`).p(3).rounded(4).text_color(t.dim).tooltip("Open agent page beside")
+            .hover(s => s.bg(t.hover).text_color(t.foreground))
+            .on_click((_e, cx) => { cx.stop_propagation(); this.pageBeside(pane, p); })
+            .child(svg("mods/openui-dashboard/icons/inbox.svg").size(14))))
         .child(div().id(`ph-v-${pane}`).p(3).rounded(4).text_color(t.dim).tooltip("Open viewer beside")
           .hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => { cx.stop_propagation(); this.viewerBeside(pane, p); })
