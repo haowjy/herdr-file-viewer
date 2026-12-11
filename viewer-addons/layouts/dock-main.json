@@ -206,6 +206,24 @@
           "label": "Folded"
         }
       ]
+    },
+    "dashboards": {
+      "kind": "switch",
+      "label": "Dashboards in sidebar",
+      "description": "Show openui-dashboard's agent pages under Agents (needs the openui-dashboard mod).",
+      "default": true,
+      "set": {
+        "on": {
+          "dashboards": {
+            "hidden": false
+          }
+        },
+        "off": {
+          "dashboards": {
+            "hidden": true
+          }
+        }
+      }
     }
   },
   "preview": "mods/sheet-tabs/preview.svg",
