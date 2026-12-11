@@ -1,43 +1,23 @@
-// What the person sees of the page servers (pages.js runs them): the Serve/Stop row in a
-// remote doc tab's folder list, the banner over a remote page shown as source, and the
-// running list in the open popup. All read `terminals()` through pages.js, so every view
-// shows the same state, "Starting…" included.
-import { div, svg } from "gpui-kit";
+// What the person sees of the page servers (pages.js runs them; opening a remote page starts
+// one): the row in a remote doc tab's folder list and the running list in the open popup. Both
+// read `terminals()` through pages.js, so every view shows the same state, "Starting…" included.
+import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { notify } from "herdr";
-import { openPage, served, serverOn, serve, stop } from "./pages.js";
+import { served, serverOn, stop } from "./pages.js";
 import { button, dot } from "./ui.js";
 
-/** The person's action: serve that machine's pages, then open the page that asked, if any. */
-function servePages(on, page, cx) {
-  cx.spawn(async cx => {
-    try { const local = await serve(on); if (page) await openPage(page, on, cx, local); }
-    catch (e) { notify({ title: "Could not serve pages", body: String(e.message ?? e), level: "error" }); }
-  });
-}
-
-/** Whether that machine's pages are served, with the action to start or stop that. */
+/** A machine's page server, starting or serving, with Stop. Null when none runs. */
 export function serveRow(on, t) {
   const s = serverOn(on);
+  if (!s) return null;
   const row = h_flex().id("viewer-serve").mx(8).mb(6).px(8).py(6).gap(8).items_center().rounded(7).bg(t.background).text_size(12);
-  if (s && !s.port) return row.child(div().text_color(t.dim).child("Starting…"));
-  if (s) return row
+  // Stop works by address alone, so a start that was cut off before its port label can end too.
+  if (!s.port) return row.child(div().flex_1().text_color(t.dim).child("Starting…"))
+    .child(button("viewer-stop", { label: "Stop", look: "raised" }, () => stop(s), t));
+  return row
     .child(dot(t))
     .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`Pages on ${on} open in your browser`))
     .child(button("viewer-stop", { label: "Stop", look: "raised" }, () => stop(s), t));
-  return row.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`Pages on ${on} need a server`))
-    .child(button("viewer-serve-btn", { label: "Serve", look: "raised" }, cx => servePages(on, null, cx), t));
-}
-
-/** Over a remote page shown as source while its machine has no server: start it and open the
- *  page. Null once it's served. */
-export function pageBanner(on, file, t) {
-  const s = serverOn(on);
-  if (s?.port) return null;
-  return h_flex().flex_none().px(16).py(10).gap(10).items_center().border_b(1).border_color(t.border).bg(t.raised)
-    .child(svg("mods/viewer/icons/globe.svg").size(15).flex_none().text_color(t.accent))
-    .child(div().flex_1().min_w(0).text_color(t.foreground).child(`Pages on ${on} open in your browser through a page server there.`))
-    .child(button("viewer-serve-page", { label: s ? "Starting…" : "Start it and open", look: "strong" }, cx => servePages(on, file, cx), t));
 }
 
 /** Page servers, and tunnels to links (a server's own tunnel stops with it, so it isn't

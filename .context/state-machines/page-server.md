@@ -12,49 +12,68 @@ view, and a restarted Herdr, sees the same thing.
 
 ```mermaid
 stateDiagram-v2
-  [*] --> starting: Serve, or Start it and open (serve)
+  [*] --> starting: a remote page opened (openPage → serve)
   starting --> serving: server printed its port, labelled viewer.port
   starting --> stopped: no port within 8 s (killed)
+  starting --> stopped: Stop (a start cut off before its label)
+  starting --> stopped: an hour without a connection
   serving --> stopped: Stop (hc kill)
   serving --> stopped: an hour without a connection
   stopped --> [*]
 ```
 
-- **Only the person starts a server**, from the Serve row or the banner over a remote page
-  (`serving.js`). Opening a remote page while none runs shows the page as source with that
-  banner; it never starts one by itself.
+- **Opening a remote page starts its machine's server** (`openPage` calls `serve`): the open
+  is the person's request, so nothing asks first. Nothing else starts one; the row in a remote
+  doc tab's folder list (`serving.js`) only shows it and offers Stop.
 - **`starting` is a live terminal without `viewer.port`.** `serverOn(on).port` is null then,
-  and every view shows "Starting…". A second Serve joins the starting server instead of
-  launching another (`serve`). Its port line was usually printed already, so the
+  and every view shows "Starting…" with Stop. A second open joins the starting server instead
+  of launching another (`serve`). Its port line was usually printed already, so the
   join reads it first (`portOf`) and waits only when it isn't there yet.
+- **The terminal name is the lock.** `hc` keeps names unique among a machine's live
+  terminals, and every server is named `viewer-pages`, so two opens racing past `serverOn`
+  can't start two: the second `hc run` is refused and `start` joins the terminal holding the
+  name, asked of that core with `hc get <machine>/<name>` (`terminals()` catches up later).
+  Tunnels join the same way under `tunnelName(machine, far host, port)`, the lookup's key.
+- **The label is the opener's job.** `portOf` adds `viewer.port` as a host call of whatever
+  view opened the page; if that view closes first (Esc in the picker, a dismissed menu), the
+  server runs unlabelled and shows "Starting…" until the next open joins and labels it, Stop,
+  or its idle hour.
 - **The idle stop needs no timer.** `server.py` waits for a connection in one `select` with a
   3600 s timeout; when it expires the loop ends, the process exits, and `--rm` removes the
   terminal. This happens whether or not Herdr is running.
-- **What it may serve resets on start.** `server.py` empties `~/.cache/herdr-viewer/roots`;
-  each page opened afterwards appends its repo (else its folder) through `ALLOW`,
-  refusing a whole home or `/`. The server re-reads the file on every request.
+- **What it may serve resets on start.** `openPage` first resolves the page's repo (else its
+  folder) with `ALLOW` in check mode, so a missing page, or one in a whole home or `/`, is
+  refused before anything starts. A new server writes `~/.cache/herdr-viewer/roots` with only that folder;
+  each page opened afterwards (or by an open that joined) appends its own through `ALLOW`.
+  The server re-reads the file on every request, and checks the file it will hand out, a
+  folder's `index.html` included, not only the path asked for.
 
 ## Tunnel
 
 ```mermaid
 stateDiagram-v2
   [*] --> opening: a remote page or localhost URL opens (tunnel)
-  opening --> open: ssh printed the ready line within 8 s
+  opening --> open: ssh printed the ready line within 8 s (labelled viewer.ready)
   opening --> closed: no answer (killed, ssh output shown)
   open --> closed: Stop, or Stop on its page server
   open --> closed: an hour without traffic (OpenSSH 9.7+)
   closed --> [*]
 ```
 
-- **One tunnel per (machine, port)**, reused while it is up (`tunnel`). Only a tunnel
+- **One tunnel per (machine, far host, port)**, reused once it is ready (`tunnel`). A live
+  tunnel without `viewer.ready` is still opening: a second open waits for its ready line too
+  rather than sending the browser to a port that isn't listening yet. Only a tunnel
   running on the Mac counts: `served()` skips tunnel terminals on other machines, which
   `terminals()` also lists, since their port isn't open here. Its local port is
   the remote port when that is free on the Mac, else any free one; after twenty taken ports
-  the pick fails with an error.
+  the pick fails with an error. The pick (`port.py`) and ssh's bind are separate steps, so
+  two different tunnels opened in the same instant can pick the same port: one fails with
+  "didn't open", and opening it again works. Left as is: a rare race, and closing it means
+  a retry or letting ssh choose, which loses the same-port URLs dev servers rely on.
 - **`opening` ends on ssh's own word.** ssh listens on the local port before it opens the
-  session, so the remote command's ready line means the tunnel answers. One `hc wait --output`
-  catches it; a line printed before the wait started is found by the `hc read` after the
-  wait's timeout. A fresh page server's `port N` line is caught the same way (`portOf`).
+  session, so the remote command's ready line means the tunnel answers. `lineFrom` reads the
+  output first, since the line may be out already and `hc wait --output` sees only later
+  output, then waits up to 8 s. A page server's `port N` line is caught the same way (`portOf`).
 - **The idle stop is ssh's.** `ChannelTimeout=global=3600` closes every channel after an hour
   without traffic, including the silent `cat` session, and ssh exits. Older ssh ignores the
   option (9.6 accepts it and does nothing), so there the tunnel stays `open` until stopped.

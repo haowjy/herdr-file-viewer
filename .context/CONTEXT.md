@@ -23,7 +23,7 @@ each one is a contract both sides must change together:
 | `tab.new` / `pane.split` with `mod: "viewer"` | `viewer-new-menu` Doc… and the `viewer-pane` header button (`{dir, on, empty: true}`), `viewer-files` folder double-click (`{dir, on}`) → `DocTab` | the props drift from `DocTab.toTab()` in `doc-tab.js` |
 | `${appHome()}/mods/viewer/paste.py` | `viewer-files/clipboard.js` → the core's paste helper | `paste.py`'s arguments or output change, or `receive.py` leaves its folder |
 | `mods/viewer/icons/file-text.svg` | `viewer-new-menu`, `viewer-pane` | the icon is renamed |
-| `link_handlers: ["viewer"]` | the layout → `link.js` | a custom layout leaves it out: Cmd-click on terminal paths stops reaching the viewer |
+| `link_handlers: ["viewer"]` | the layout → `link.js` | a custom layout leaves it out: Cmd-click on terminal doc and HTML paths and localhost URLs stops reaching the viewer |
 | Layout block `dashboards` `{mod: "openui-dashboard", props: {mode: "sidebar"}}`, the `viewer-pane` button's `pane.split {mod: "openui-dashboard", props: {mode: "page", page, split: true}}` (`page`: the terminal address without its `machine/` prefix), and `mods/openui-dashboard/icons/inbox.svg`, all behind the layout option `dashboards` | `dock-main.json`, `viewer-pane` → the separate `openui-dashboard` mod (its own repo) | that mod renames its modes or props, changes its page-id convention or moves the icon. A mod can't see whether another is installed, so the option is the only switch |
 
 ## The core mod
@@ -50,7 +50,7 @@ flowchart TD
   Image["image.js<br/>image cache"]
   Mermaid["mermaid.js<br/>mmdc or mermaid.ink"]
   Pages["pages.js<br/>open, page server, tunnels"]
-  Serving["serving.js<br/>Serve and Stop rows"]
+  Serving["serving.js<br/>server status and Stop rows"]
   Folder["Folder<br/>folder.js"]
   Paths["paths.js<br/>list, stamps, watchChildren"]
   Storage["notes-storage.js"]
@@ -207,7 +207,7 @@ for its stdin, and the page server is a terminal started with `hc run`.
 | Download, Open in default app (`fetch.py`, a terminal labelled `viewer.kind=download` / `open`) | Mac; its stat (`hc exec`) and `cat` on the file's machine | one click, until the copy ends: no time limit, and closing the view doesn't stop it |
 | Picker `build` / `search` / `browse` (`picker.py`) | the focused terminal's machine, Mac or `on` | one call; Herdr may kill a build when the picker closes |
 | `paste.py` reading the clipboard | Mac | one paste |
-| `mmdc`, `curl` (image URLs), `open` / `xdg-open` (local files, external files, `mailto:`) | Mac | one call; http(s) URLs open through `cx.open_url`, mermaid.ink through `fetch` |
+| `mmdc`, `curl` (image URLs), `open` / `xdg-open` (local files, external files, pages, http(s) and `mailto:` URLs) | Mac | one call; mermaid.ink through `fetch` |
 | Page server (`server.py`, terminal `viewer-pages`) | `on` the page's machine | until stopped, or an hour without a connection |
 | Tunnel (`ssh -L`, terminal `viewer-tun-…`) | Mac, `cat` session on the machine | until stopped, or an hour without traffic (OpenSSH 9.7+) |
 

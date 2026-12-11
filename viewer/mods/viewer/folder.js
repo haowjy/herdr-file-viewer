@@ -6,7 +6,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { shared, setShared } from "herdr";
-import { PAGE, basename, join, dirname, normalize, expand, isFile, list, watchChildren, where } from "./paths.js";
+import { basename, join, dirname, normalize, expand, isFile, list, watchChildren, where } from "./paths.js";
 import { button, iconFor, searchField } from "./ui.js";
 import { pasteInto, pasteKey } from "./clipboard.js";
 import { openFileMenu } from "./menu.js";
@@ -44,7 +44,7 @@ export class Folder {
   browse(dir, cx) {
     this.browseId++;
     this.goId++;
-    this.dir = dir; this.stamp = undefined; this.scroll.scroll_to_item(0); this.entries = null; this.hasPages = false; this.error = null; this.selected = null; this.reveal = false;
+    this.dir = dir; this.stamp = undefined; this.scroll.scroll_to_item(0); this.entries = null; this.error = null; this.selected = null; this.reveal = false;
     if (this.find.value()) this.find.set_value("");
     this.watch?.cancel();
     this.watch = this.on ? null : watchChildren(dir, (_changed, listOnce) => {
@@ -78,7 +78,6 @@ export class Folder {
         return;
       }
       this.entries = e;
-      this.hasPages = e.some(({ name }) => PAGE.test(name));
       this.listed(e, cx);
     } catch (e) {
       if (!current()) return;

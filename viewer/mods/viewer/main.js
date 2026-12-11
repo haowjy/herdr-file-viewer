@@ -52,7 +52,7 @@ export default class Doc extends View {
     const p = props() ?? {};
     if (!this.opening) return this.view.start?.(cx);
     cx.spawn(async cx => {
-      await openAny(this.opening.path, this.opening.on, cx);
+      await openAny(this.opening.path, this.opening.on);
       if (p.overlay) closeOverlay(p.overlay);
     });
   }
