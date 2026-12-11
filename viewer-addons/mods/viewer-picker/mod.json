@@ -2,6 +2,7 @@
   "place": "none",
   "title": "Picker",
   "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 640, "height": 0.8 },
+  "palette": [{ "title": "Go to… (tabs and docs)", "command": "mod.open", "args": { "name": "viewer-picker" }, "words": "picker space tab agent docs path" }],
   "cloned_from": {
     "name": "picker",
     "version": "0.1.21"

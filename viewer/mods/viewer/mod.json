@@ -1,2 +1,3 @@
 { "place": "none", "title": "Viewer", "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 720, "height": 0.6 },
+  "palette": [{ "title": "Open docs…", "command": "mod.open", "args": { "name": "viewer" }, "words": "viewer file path page html markdown" }],
   "link_handlers": [{ "kind": "file", "pattern": "(?i)\\.(?:md|mdx|markdown|csv|tsv|mmd)$" }] }
