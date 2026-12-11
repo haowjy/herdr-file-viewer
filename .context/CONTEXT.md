@@ -209,7 +209,7 @@ for its stdin, and the page server is a terminal started with `hc run`.
 | `paste.py` reading the clipboard | Mac | one paste |
 | `mmdc`, `curl` (image URLs), `open` / `xdg-open` (local files, external files, pages, http(s) and `mailto:` URLs) | Mac | one call; mermaid.ink through `fetch` |
 | Page server (`server.py`, terminal `viewer-pages`) | `on` the page's machine | until stopped, or an hour without a connection |
-| Tunnel (`ssh -L`, terminal `viewer-tun-…`) | Mac, `cat` session on the machine | until stopped, or an hour without traffic (OpenSSH 9.7+) |
+| Tunnel (`ssh -L`, terminal `viewer-tun-…`) | Mac; remote `python3` lock watcher for page servers, `cat` for URLs | until stopped, its page server exits, or an hour without traffic (OpenSSH 9.7+) |
 
 ## Data on disk
 
@@ -229,5 +229,6 @@ for its stdin, and the page server is a terminal started with `hc run`.
 | `~/.cache/herdr-viewer/picker/index-v1-<key>` | the indexed machine | a NUL-separated path index; reused for 60 s, deleted after 10 min unused | `picker.py build` |
 | `~/.cache/herdr-viewer/py/<name>-<hash>.py` | the remote | the Python helpers a call runs there (`picker.py`, `notes.py`, `stamps.py`), so a call sends only its arguments; a newer build's copy replaces the older and clears temp copies a killed install left | `python.js` |
 | `~/.cache/herdr-viewer/roots` | the remote | folders the page server may hand out, emptied when it starts | `pages.js` (`ALLOW`), read by `server.py` per request |
+| `~/.cache/herdr-viewer/server.lock` | the remote | the running page server's port, held under `LOCK_EX` so its tunnels exit when it does | `server.py`, watched by `pages.js` (`followServer`) |
 | `.viewer-paste-*` beside the destination | either | a paste in progress; cleared after an hour if abandoned. The sweep (`receive.py`) removes any `.viewer-paste-*` folder over an hour old in the folder pasted into, so a person's own folder with that prefix would go too. Left as is: these folders come only from the paste's own random `mktemp`/`TemporaryDirectory` names and nothing else creates that prefix, while a fixed staging folder like the downloads' would leave a hidden folder in every folder pasted into | `paste.py`, `receive.py` |
 | `<Downloads>/.herdr-viewer-downloads/<uuid>` (macOS `~/Downloads`; Linux `xdg-user-dir DOWNLOAD`) | this computer | a download in progress, hard-linked to its real name in Downloads when complete, and `<sha256 of [machine, path]>.lock`, one per file downloaded, held while it downloads. The folder is the viewer's, inside Downloads so the link stays on one disk; the next download clears its files over an hour old and touches nothing else in Downloads | `fetch.py` |

@@ -56,6 +56,7 @@ stateDiagram-v2
   opening --> open: ssh printed the ready line within 8 s (labelled viewer.ready)
   opening --> closed: no answer (killed, ssh output shown)
   open --> closed: Stop, or Stop on its page server
+  open --> closed: its page server stopped (lock released)
   open --> closed: an hour without traffic (OpenSSH 9.7+)
   closed --> [*]
 ```
@@ -71,12 +72,30 @@ stateDiagram-v2
   "didn't open", and opening it again works. Left as is: a rare race, and closing it means
   a retry or letting ssh choose, which loses the same-port URLs dev servers rely on.
 - **`opening` ends on ssh's own word.** ssh listens on the local port before it opens the
-  session, so the remote command's ready line means the tunnel answers. `lineFrom` reads the
-  output first, since the line may be out already and `hc wait --output` sees only later
-  output, then waits up to 8 s. A page server's `port N` line is caught the same way (`portOf`).
-- **The idle stop is ssh's.** `ChannelTimeout=global=3600` closes every channel after an hour
-  without traffic, including the silent `cat` session, and ssh exits. Older ssh ignores the
-  option (9.6 accepts it and does nothing), so there the tunnel stays `open` until stopped.
-- **Stopping a server stops its tunnels** (`stop`). A server that stopped itself leaves
-  its tunnel to stop on its own idle hour.
-- Change these diagrams with `serve`, `portOf`, `tunnel`, `stop` or `server.py`.
+  session, so the remote command's ready line means the tunnel answers. `lineFrom` starts
+  `hc wait --output` before reading and returns as soon as either has the text (keeping a
+  final read after the wait), since `hc wait` sees only output printed after it starts and
+  reading first can miss a line printed in between. A page server's `port N` line is caught
+  the same way (`portOf`).
+- **Page server tunnels end when their server ends.** `server.py` takes a non-blocking
+  exclusive POSIX lock (`fcntl.lockf` with `LOCK_NB`) on `~/.cache/herdr-viewer/server.lock`
+  before touching `roots` — exiting at once if another page server holds it for that home —
+  and writes its port for its lifetime. A page server's tunnel runs a remote `python3`
+  watcher (`followServer`) that opens the lock file, confirms the port (a missing lock file,
+  from an older `server.py`, still counts as ready and falls back to stdin EOF), prints the
+  ready line itself (flushed), and only then blocks on `LOCK_SH` in a daemon thread while
+  reading stdin on the main thread: when `server.py` exits (after its idle hour or `Stop`),
+  the kernel releases the lock, the watcher exits, and ssh exits — with no polling, no
+  connection to the server's socket, and on any OpenSSH version. When ssh closes first
+  (`Stop` or `ChannelTimeout`), stdin EOF ends the watcher so nothing lingers on the remote.
+- **Known limit:** `followServer` resolves `python3` through sshd's non-interactive `PATH`
+  while `server.py` runs with the remote core's login `PATH` (a Mac without Command Line
+  Tools has only a stub `/usr/bin/python3`); because the watcher prints the ready line
+  itself, that fails as "The tunnel to X didn't open" instead of opening a dead page.
+- **URL tunnels rely on ssh's idle timeout.** `openUrl` tunnels run `exec cat >/dev/null` and
+  depend on `ChannelTimeout=global=3600` (OpenSSH 9.7+) so a dev server restart doesn't close
+  them; older ssh ignores the option (9.6 accepts it and does nothing), so there a URL tunnel
+  stays `open` until stopped.
+- **Stopping a server stops its tunnels** (`stop`). A server that stops on its own (idle
+  timeout, or killed elsewhere) also ends its tunnels when its lock is released.
+- Change these diagrams with `serve`, `portOf`, `tunnel`, `followServer`, `stop` or `server.py`.
