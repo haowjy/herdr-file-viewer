@@ -161,11 +161,12 @@ async function serve(on, root) {
   const s = serverOn(on);
   let port = s?.port ?? (s && await portOf(s.address)), started = false;
   if (!port) {
-    notify({ title: `Starting a page server on ${on}`, body: "The page opens in your browser when it's ready.", timeout: 4000 });
     const script = (await pythonSource("server.py")).text;
     const { address, joined } = await start(["--label", "viewer.kind=server", "--label", `viewer.machine=${on}`,
       "--", "python3", "-u", "-c", script, `~/${ROOTS}`, String(IDLE), root], { name: "viewer-pages", on, kind: "server" });
     started = !joined;
+    // Only the open that started it says so; opens that joined would repeat the same toast.
+    if (started) notify({ title: `Starting a page server on ${on}`, body: "The page opens in your browser when it's ready.", timeout: 4000 });
     port = await portOf(address);
   }
   return { port: await tunnel(on, port, "127.0.0.1"), started };
