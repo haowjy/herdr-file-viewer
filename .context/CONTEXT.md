@@ -24,6 +24,7 @@ each one is a contract both sides must change together:
 | `${appHome()}/mods/viewer/paste.py` | `viewer-files/clipboard.js` → the core's paste helper | `paste.py`'s arguments or output change, or `receive.py` leaves its folder |
 | `mods/viewer/icons/file-text.svg` | `viewer-new-menu`, `viewer-pane` | the icon is renamed |
 | `link_handlers: ["viewer"]` | the layout → `link.js` | a custom layout leaves it out: Cmd-click on terminal paths stops reaching the viewer |
+| Layout block `dashboards` `{mod: "openui-dashboard", props: {mode: "sidebar"}}`, the `viewer-pane` button's `pane.split {mod: "openui-dashboard", props: {mode: "page", page, split: true}}` (`page`: the terminal address without its `machine/` prefix), and `mods/openui-dashboard/icons/inbox.svg`, all behind the layout option `dashboards` | `dock-main.json`, `viewer-pane` → the separate `openui-dashboard` mod (its own repo) | that mod renames its modes or props, changes its page-id convention or moves the icon. A mod can't see whether another is installed, so the option is the only switch |
 
 ## The core mod
 
