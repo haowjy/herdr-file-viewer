@@ -211,7 +211,7 @@
       "kind": "switch",
       "label": "Dashboards",
       "description": "Show openui-dashboard's agent pages in the sidebar and an Open agent page beside button in pane headers (needs the openui-dashboard mod).",
-      "default": false,
+      "default": true,
       "set": {
         "on": {
           "dashboards": {

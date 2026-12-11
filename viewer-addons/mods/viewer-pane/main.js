@@ -45,8 +45,8 @@ export default class Pane extends View {
     run("pane.split", { direction: "right", pane, mod: "viewer", props: { dir: p.cwd || space?.folder || null, on, empty: true } });
   }
 
-  // openui-dashboard's page for this terminal (dock-main's Dashboards option, off by default
-  // since that mod is optional): its page id is the address without the "machine/" prefix.
+  // openui-dashboard's page for this terminal (dock-main's Dashboards option; a mod can't see
+  // whether that one is installed): its page id is the address without the "machine/" prefix.
   pageBeside(pane, p) {
     const page = p.terminal.includes("/") ? p.terminal.slice(p.terminal.indexOf("/") + 1) : p.terminal;
     run("pane.split", { direction: "right", pane, mod: "openui-dashboard", props: { mode: "page", page, split: true } });
