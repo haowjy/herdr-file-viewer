@@ -1,4 +1,4 @@
-# The page server pages.js starts on another machine:
+# The page server pages.js starts (here or on another machine):
 # python3 -u server.py <allowed-folders file> <idle seconds> <first allowed folder>.
 # Read pages.js for what it serves and why.
 import fcntl, http.server, os, sys

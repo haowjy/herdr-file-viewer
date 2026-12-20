@@ -1,9 +1,9 @@
 // Opening things: docs as Herdr tabs, pages and URLs in the browser, other files in their app
 // or into the Downloads folder.
 //
-// Remote pages: one page server per machine, started when the person asks and stopped by
-// them or after an hour without requests; its tunnel ends when the server stops, while a
-// localhost URL tunnel relies on ssh's idle timeout (OpenSSH 9.7+).
+// Local and remote pages: one page server per machine, started when the person opens a page
+// and stopped by them or after an hour without requests; a remote server's tunnel ends when
+// the server stops, while a localhost URL tunnel relies on ssh's idle timeout (OpenSSH 9.7+).
 // Every page it serves shares one origin, so any page can fetch whatever the server hands out;
 // it hands out only what's under the folders the person opened a page from (the page's git
 // repo, else its folder), as VS Code limits webviews to their localResourceRoots.
@@ -11,10 +11,12 @@
 // request and empties when it starts. Below an allowed folder: web files only, no hidden paths
 // (.env, .git) except .context, symlinks judged by where they lead, no folder listings, and
 // only requests addressed to localhost (no CORS headers either, so other sites can't read
-// it). It reaches this Mac through an ssh tunnel. Servers and tunnels are core terminals
-// labelled viewer.kind (server | tunnel), viewer.machine, viewer.port (the port on that machine) and,
-// on tunnels, viewer.local (the port on this Mac) and viewer.host (the far end), so `terminals()` is the one record of what
-// runs. A localhost link an agent printed gets a tunnel only. Nothing listens beyond 127.0.0.1.
+// it). A remote page reaches this Mac through an ssh tunnel; a local one is reached directly
+// on 127.0.0.1. Servers and tunnels are core terminals labelled viewer.kind (server | tunnel),
+// viewer.machine (when remote), viewer.port (the port on that machine) and, on tunnels,
+// viewer.local (the port on this Mac) and viewer.host (the far end), so `terminals()` is the
+// one record of what runs. A localhost link an agent printed gets a tunnel only. Nothing listens
+// beyond 127.0.0.1.
 import { exec, hc, run, notify, spaces, terminals, window } from "herdr";
 import { PAGE, basename, catArgv, sshDestination } from "./paths.js";
 import { cacheNaming } from "./image.js";
@@ -36,7 +38,7 @@ f="$HOME/$2"; mkdir -p "$(dirname "$f")"; grep -qxF "$r" "$f" 2>/dev/null || pri
 // The folder a page is served from (`add`: also allowed now). Refuses a missing page or one
 // directly in a home or `/` before anything starts.
 async function allow(file, on, add) {
-  const r = await exec("sh", ["-c", ALLOW, "doc", file, ROOTS, add ? "add" : "check"], { on });
+  const r = await exec("sh", ["-c", ALLOW, "doc", file, ROOTS, add ? "add" : "check"], on ? { on } : {});
   if (r.code !== 0) throw new Error(r.stderr.trim() || "couldn't allow its folder");
   return r.stdout.trim();
 }
@@ -52,21 +54,24 @@ export function openDoc(path, on, place = "split", dir = false, { line, pane } =
 
 /** What this mod runs, live: { kind, address, on, port (on that machine), local (a tunnel's port here) }.
  *  `terminals()` lists other machines' terminals too. A tunnel listens only where its ssh runs,
- *  so only this computer's count: each Herdr window opens its own tunnel to a machine's server.
+ *  and a local server without viewer.machine is only for the computer running it, so other
+ *  machines' local servers and tunnels are skipped.
  *  Call it in render: `terminals()` re-renders the view when terminals change. */
 export function served() {
-  return terminals().filter(t => t.state === "live" && (t.labels?.["viewer.kind"] === "server"
-    || (t.labels?.["viewer.kind"] === "tunnel" && !t.address.includes("/")))).map(t => ({
-    kind: t.labels["viewer.kind"], address: t.address, on: t.labels["viewer.machine"],
+  return terminals().filter(t => t.state === "live" && (
+    (t.labels?.["viewer.kind"] === "server" && (t.labels["viewer.machine"] || !t.address.includes("/")))
+    || (t.labels?.["viewer.kind"] === "tunnel" && !t.address.includes("/"))
+  )).map(t => ({
+    kind: t.labels["viewer.kind"], address: t.address, on: t.labels["viewer.machine"] || null,
     port: Number(t.labels["viewer.port"]) || null, local: Number(t.labels["viewer.local"]) || null,
     host: t.labels["viewer.host"] ?? "127.0.0.1", ready: Boolean(t.labels["viewer.ready"]) }));
 }
-/** That machine's page server; its `port` is null while it starts. */
-export const serverOn = on => served().find(s => s.kind === "server" && s.on === on) ?? null;
+/** That machine's page server (null for this computer); its `port` is null while it starts. */
+export const serverOn = on => served().find(s => s.kind === "server" && s.on === (on ?? null)) ?? null;
 
-/** Stop a machine's page server (and its tunnel), or a link's tunnel. */
+/** Stop a page server (and its tunnels), or a link's tunnel. */
 export async function stop(item) {
-  const tunnels = item.kind === "server" ? served().filter(t => t.kind === "tunnel" && t.on === item.on && t.port === item.port) : [];
+  const tunnels = item.kind === "server" && item.on ? served().filter(t => t.kind === "tunnel" && t.on === item.on && t.port === item.port) : [];
   for (const t of [item, ...tunnels]) {
     // Exit 3 (not_found) means the terminal is gone: a --rm terminal is removed the moment
     // its program ends, so a kill that worked reports it too.
@@ -187,22 +192,29 @@ async function portOf(address) {
     : "The page server didn't start (needs python3 3.7+ and no other page server for that home)");
 }
 
-/** That machine's page server, started with `root` as its first allowed folder or joined (a
- *  joined one has its own folders: the caller adds `root`), and the tunnel to it.
- *  Returns { port: here, started }. */
+/** That machine's page server (or this computer's when `on` is null), started with `root` as
+ *  its first allowed folder or joined (a joined one has its own folders: the caller adds `root`),
+ *  and the tunnel to it when remote. Returns { port: here, started }. */
 async function serve(on, root) {
   const s = serverOn(on);
   let port = s?.port ?? (s && await portOf(s.address)), started = false;
   if (!port) {
-    const script = (await pythonSource("server.py")).text;
-    const { address, joined } = await start(["--label", "viewer.kind=server", "--label", `viewer.machine=${on}`,
-      "--", "python3", "-u", "-c", script, `~/${ROOTS}`, String(IDLE), root], { name: "viewer-pages", on, kind: "server" });
+    const argv = on
+      ? ["--label", "viewer.kind=server", "--label", `viewer.machine=${on}`, "--",
+         "python3", "-u", "-c", (await pythonSource("server.py")).text, `~/${ROOTS}`, String(IDLE), root]
+      : ["--label", "viewer.kind=server", "--",
+         "python3", "-u", `${HERE}/server.py`, `~/${ROOTS}`, String(IDLE), root];
+    const { address, joined } = await start(argv, { name: "viewer-pages", ...(on ? { on } : {}), kind: "server" });
     started = !joined;
     // Only the open that started it says so; opens that joined would repeat the same toast.
-    if (started) notify({ title: `Starting a page server on ${on}`, body: "The page opens in your browser when it's ready.", timeout: 4000 });
+    if (started) notify({
+      title: on ? `Starting a page server on ${on}` : "Starting a local page server",
+      body: "The page opens in your browser when it's ready.",
+      timeout: 4000,
+    });
     port = await portOf(address);
   }
-  return { port: await tunnel(on, port, "127.0.0.1", followServer(port)), started };
+  return { port: on ? await tunnel(on, port, "127.0.0.1", followServer(port)) : port, started };
 }
 
 // Files, pages and URLs all go to the system opener, which needs no view: a link handler has none.
@@ -264,22 +276,23 @@ export async function download(file, on) {
   }
 }
 
-/** A page in the browser: from disk on this computer; elsewhere through that machine's page
- *  server, started (or joined) here, since opening a page is the request. */
+/** A page in the browser: through that machine's page server (and a tunnel when remote),
+ *  started or joined here, since opening a page is the request. */
 export async function openPage(file, on) {
   try {
-    if (!on) { await openInSystem(file); return; }
     // A running server: allow the page's folder in one call. Otherwise check the folder first,
     // so a refused page starts nothing, and start the server with it (starting empties the list).
     const s = serverOn(on);
     let port;
-    if (s?.port) { await allow(file, on, true); port = await tunnel(on, s.port, "127.0.0.1", followServer(s.port)); }
-    else {
+    if (s?.port) {
+      await allow(file, on, true);
+      port = on ? await tunnel(on, s.port, "127.0.0.1", followServer(s.port)) : s.port;
+    } else {
       const served = await serve(on, await allow(file, on, false));
       if (!served.started) await allow(file, on, true);
       port = served.port;
     }
-    await openInSystem(`http://localhost:${port}${file.split("/").map(encodeURIComponent).join("/")}`);
+    await openInSystem(`http://127.0.0.1:${port}${file.split("/").map(encodeURIComponent).join("/")}`);
   }
   catch (e) { notify({ title: "Could not open page", body: `${file}: ${e.message ?? e}`, level: "error" }); }
 }
