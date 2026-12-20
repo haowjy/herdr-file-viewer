@@ -1,5 +1,5 @@
-// What the person sees of the page servers (pages.js runs them; opening a remote page starts
-// one): the row in a remote doc tab's folder list and the running list in the open popup. Both
+// What the person sees of the page servers (pages.js runs them; opening a page starts
+// one): the row in a doc tab's folder list and the running list in the open popup. Both
 // read `terminals()` through pages.js, so every view shows the same state, "Starting…" included.
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
@@ -16,7 +16,7 @@ export function serveRow(on, t) {
     .child(button("viewer-stop", { label: "Stop", look: "raised" }, () => stop(s), t));
   return row
     .child(dot(t))
-    .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`Pages on ${on} open in your browser`))
+    .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(on ? `Pages on ${on} open in your browser` : "Local pages open in your browser"))
     .child(button("viewer-stop", { label: "Stop", look: "raised" }, () => stop(s), t));
 }
 
@@ -26,7 +26,7 @@ export function runningRows(t) {
   const all = served(), shown = all.filter(r => r.kind === "server" || !all.some(s => s.kind === "server" && s.on === r.on && s.port === r.port));
   return shown.map((r, i) => h_flex().id(`live-${i}`).h(34).flex_none().px(10).gap(10).items_center()
     .child(dot(t))
-    .child(div().flex_none().text_color(t.foreground).child(r.kind === "server" ? `Serving pages on ${r.on}` : `${r.on}:${r.port}`))
+    .child(div().flex_none().text_color(t.foreground).child(r.kind === "server" ? (r.on ? `Serving pages on ${r.on}` : "Serving local pages") : `${r.on}:${r.port}`))
     .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(r.kind === "server" ? "page server" : `tunnel, open at localhost:${r.local}`))
     .child(button(`stop-${i}`, { label: "Stop", look: "raised" }, () => stop(r), t)));
 }

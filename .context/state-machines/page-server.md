@@ -1,18 +1,20 @@
 # State machine: a page server and its tunnels
 
-How a remote HTML page reaches the browser on the Mac (`viewer/mods/viewer/pages.js`). Each
-machine has at most one page server (`server.py`, started with `hc run --on`), and each port
-on a machine has at most one tunnel (`ssh -L` on the Mac). Both are Herdr terminals labelled
-`viewer.kind`, `viewer.machine`, `viewer.port` and, on a tunnel, `viewer.local` and `viewer.host`
-(the far end: `127.0.0.1` for the page server and links naming it, `localhost` for the rest). The mod keeps
-no state of its own: `served()` in `pages.js` reads `terminals()` on every render, so every
-view, and a restarted Herdr, sees the same thing.
+How an HTML page reaches the browser on the Mac (`viewer/mods/viewer/pages.js`). Each
+machine (this computer or a remote one) has at most one page server (`server.py`, started with
+`hc run`, with `--on` when remote), and each port on a remote machine has at most one tunnel
+(`ssh -L` on the Mac). Both are Herdr terminals labelled `viewer.kind`, `viewer.machine` (omitted
+for a local server), `viewer.port` and, on a tunnel, `viewer.local` and `viewer.host` (the far
+end: `127.0.0.1` for the page server and links naming it, `localhost` for the rest). Local pages
+open directly at `http://127.0.0.1:<port>/…` with no tunnel. The mod keeps no state of its own:
+`served()` in `pages.js` reads `terminals()` on every render (skipping other machines' local
+servers and tunnels), so every view, and a restarted Herdr, sees the same thing.
 
 ## Page server
 
 ```mermaid
 stateDiagram-v2
-  [*] --> starting: a remote page opened (openPage → serve)
+  [*] --> starting: a page opened (openPage → serve)
   starting --> serving: server printed its port, labelled viewer.port
   starting --> stopped: no port within 8 s (killed)
   starting --> stopped: Stop (a start cut off before its label)
@@ -22,9 +24,11 @@ stateDiagram-v2
   stopped --> [*]
 ```
 
-- **Opening a remote page starts its machine's server** (`openPage` calls `serve`): the open
-  is the person's request, so nothing asks first. Nothing else starts one; the row in a remote
-  doc tab's folder list (`serving.js`) only shows it and offers Stop.
+- **Opening a page starts its machine's server** (`openPage` calls `serve`): the open
+  is the person's request, so nothing asks first. Nothing else starts one; the row in a
+  doc tab's folder list (`serving.js`) only shows it and offers Stop. Local servers omit
+  `viewer.machine` (`on` is `null` in `served()`), and `served()` skips other machines'
+  local servers (addresses with `/` and no `viewer.machine`).
 - **`starting` is a live terminal without `viewer.port`.** `serverOn(on).port` is null then,
   and every view shows "Starting…" with Stop. A second open joins the starting server instead
   of launching another (`serve`). Its port line was usually printed already, so the

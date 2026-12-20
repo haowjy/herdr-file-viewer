@@ -33,7 +33,7 @@ export default class Doc extends View {
   // closes (see .context/CONTEXT.md, "Whose host calls").
   init(_p, cx) {
     const p = props() ?? {}; // the root reads its props; nested views get them from here
-    // Close after opening: a remote page may wait on its tunnel, and a closed popup's work may stop.
+    // Close after opening: a page may wait on its server or tunnel, and a closed popup's work may stop.
     if (p.open) {
       this.opening = p.open;
       return;
@@ -63,7 +63,7 @@ export default class Doc extends View {
       cx.timer.after(0, cx => this.start(cx));
     }
     if (this.view) return this.view.render(cx);
-    const t = theme(); // the open popup, while a remote page's tunnel comes up
+    const t = theme(); // the open popup, while a page's server or tunnel comes up
     return div().size_full().px(10).flex().items_center().bg(t.popover).text_size(12).text_color(t.dim).truncate()
       .child(`Opening ${this.opening.path.split("/").pop()}…`);
   }

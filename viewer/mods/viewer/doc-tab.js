@@ -209,8 +209,8 @@ export default class DocTab {
   showSide() { return (this.sidebar ?? (this.width > 0 && this.sideWidth <= this.width * SIDE.share)); }
 
   side(t) {
-    // A remote machine serving pages: its row, with Stop.
-    return this.folder.render(t, { width: this.sideWidth, height: this.height, file: this.doc.file, extra: this.folder.on ? serveRow(this.folder.on, t) : null });
+    // A page server running on this machine or a remote one: its row, with Stop.
+    return this.folder.render(t, { width: this.sideWidth, height: this.height, file: this.doc.file, extra: serveRow(this.folder.on, t) });
   }
 
   render(cx) {

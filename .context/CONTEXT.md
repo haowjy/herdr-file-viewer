@@ -136,10 +136,10 @@ Solid arrows are imports. Dotted arrows are the wake path below.
   the name (a file, a folder, a link) means try `name (N).ext`, and the name is cut to fit 255
   bytes. `ln` would write inside a folder of that name and report success. `receive.py` (paste)
   publishes the same way but names copies `name-2.ext`, its own staging and no length cut.
-- **Pages** (`pages.js`) open local HTML with the system opener. A remote page goes
-  through that machine's page server (`server.py`) and an ssh tunnel, both Herdr terminals with
-  `viewer.*` labels, so `terminals()` is the only record of what runs and every view reads the
-  same state. Their lifecycle: [page-server.md](state-machines/page-server.md).
+- **Pages** (`pages.js`) open local and remote HTML through a page server (`server.py`) on
+  that machine (directly over `127.0.0.1` locally, and through an ssh tunnel when remote),
+  both Herdr terminals with `viewer.*` labels, so `terminals()` is the only record of what
+  runs and every view reads the same state. Their lifecycle: [page-server.md](state-machines/page-server.md).
 
 ## Whose host calls
 
@@ -188,15 +188,15 @@ So:
 ## What runs where
 
 Everything below runs on the Mac running Herdr unless it says `on`, which means a one-shot
-`hc exec --on <machine>` process (or, for the page server, a terminal started with
-`hc run --on`). Nothing runs on either machine between those calls except the watches, the page
+`hc exec --on <machine>` process (or, for a page server, a terminal started with
+`hc run`, with `--on` when remote). Nothing runs on either machine between those calls except the watches, the page
 server and the tunnels.
 
 The Python helpers are the `.py` files beside the JavaScript, each run through `python()` in
 `python.js`: by path here, and on another machine from a copy in its `~/.cache/herdr-viewer/py/`
 that the build's first call there installs, so a picker keystroke sends only its arguments.
-`save.py` and `server.py` are sent as `python3 -c` text instead: a save goes through `hc exec -i`
-for its stdin, and the page server is a terminal started with `hc run`.
+`save.py` (remote save) and remote `server.py` are sent as `python3 -c` text instead: a save goes through `hc exec -i`
+for its stdin, and the page server is a terminal started with `hc run` (local `server.py` runs by path).
 
 | What | Where | Lives |
 |---|---|---|
@@ -208,7 +208,7 @@ for its stdin, and the page server is a terminal started with `hc run`.
 | Picker `build` / `search` / `browse` (`picker.py`) | the focused terminal's machine, Mac or `on` | one call; Herdr may kill a build when the picker closes |
 | `paste.py` reading the clipboard | Mac | one paste |
 | `mmdc`, `curl` (image URLs), `open` / `xdg-open` (local files, external files, pages, http(s) and `mailto:` URLs) | Mac | one call; mermaid.ink through `fetch` |
-| Page server (`server.py`, terminal `viewer-pages`) | `on` the page's machine | until stopped, or an hour without a connection |
+| Page server (`server.py`, terminal `viewer-pages`) | Mac or `on` the page's machine | until stopped, or an hour without a connection |
 | Tunnel (`ssh -L`, terminal `viewer-tun-…`) | Mac; remote `python3` lock watcher for page servers, `cat` for URLs | until stopped, its page server exits, or an hour without traffic (OpenSSH 9.7+) |
 
 ## Data on disk
@@ -228,7 +228,7 @@ for its stdin, and the page server is a terminal started with `hc run`.
 | `~/.config/herdr-app/data/notes/<space>-<id>/` | the remote | a remote space's notes, the same folder that machine's own Herdr uses | `notes-storage.js` |
 | `~/.cache/herdr-viewer/picker/index-v1-<key>` | the indexed machine | a NUL-separated path index; reused for 60 s, deleted after 10 min unused | `picker.py build` |
 | `~/.cache/herdr-viewer/py/<name>-<hash>.py` | the remote | the Python helpers a call runs there (`picker.py`, `notes.py`, `stamps.py`), so a call sends only its arguments; a newer build's copy replaces the older and clears temp copies a killed install left | `python.js` |
-| `~/.cache/herdr-viewer/roots` | the remote | folders the page server may hand out, emptied when it starts | `pages.js` (`ALLOW`), read by `server.py` per request |
-| `~/.cache/herdr-viewer/server.lock` | the remote | the running page server's port, held under `LOCK_EX` so its tunnels exit when it does | `server.py`, watched by `pages.js` (`followServer`) |
+| `~/.cache/herdr-viewer/roots` | Mac or the remote | folders the page server may hand out, emptied when it starts | `pages.js` (`ALLOW`), read by `server.py` per request |
+| `~/.cache/herdr-viewer/server.lock` | Mac or the remote | the running page server's port, held under `LOCK_EX` so its tunnels exit when it does | `server.py`, watched by `pages.js` (`followServer`) |
 | `.viewer-paste-*` beside the destination | either | a paste in progress; cleared after an hour if abandoned. The sweep (`receive.py`) removes any `.viewer-paste-*` folder over an hour old in the folder pasted into, so a person's own folder with that prefix would go too. Left as is: these folders come only from the paste's own random `mktemp`/`TemporaryDirectory` names and nothing else creates that prefix, while a fixed staging folder like the downloads' would leave a hidden folder in every folder pasted into | `paste.py`, `receive.py` |
 | `<Downloads>/.herdr-viewer-downloads/<uuid>` (macOS `~/Downloads`; Linux `xdg-user-dir DOWNLOAD`) | this computer | a download in progress, hard-linked to its real name in Downloads when complete, and `<sha256 of [machine, path]>.lock`, one per file downloaded, held while it downloads. The folder is the viewer's, inside Downloads so the link stays on one disk; the next download clears its files over an hour old and touches nothing else in Downloads | `fetch.py` |
